@@ -127,7 +127,7 @@ export async function createQrSession(): Promise<QrSessionResponse> {
 
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || "Failed to initialize QR session");
+    throw new Error(err.error || "Could not reach the QR service. Check that the backend is running and retry.");
   }
 
   return res.json();
@@ -142,7 +142,7 @@ export async function checkQrStatus(sessionId: string): Promise<QrStatusResponse
   if (res.status === 404) return { status: "EXPIRED" };
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || "Failed to check QR status");
+    throw new Error(err.error || "Could not read QR status. Check that the backend is running and retry.");
   }
 
   return res.json();
@@ -155,7 +155,14 @@ export async function cancelQrSession(sessionId: string): Promise<void> {
   }).catch(() => {});
 }
 
-export function getSSEUrl(token?: string | null): string {
-  const activeToken = token || localStorage.getItem("openmi_token");
-  return `${API_BASE}/api/logs/stream?token=${encodeURIComponent(activeToken || "")}`;
+export async function openLogStream(token: string, signal: AbortSignal) {
+  const res = await fetch(`${API_BASE}/api/logs/stream`, {
+    headers: { Authorization: `Bearer ${token}`, Accept: "text/event-stream" },
+    signal,
+  });
+  if (!res.ok || !res.body || !res.headers.get("content-type")?.startsWith("text/event-stream")) {
+    await res.body?.cancel();
+    throw new Error("Log stream unavailable");
+  }
+  return res.body.pipeThrough(new TextDecoderStream()).getReader();
 }

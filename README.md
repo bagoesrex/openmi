@@ -131,9 +131,11 @@ cp .env.example .env
 # Jalankan server development
 bun run dev
 ```
-Backend akan berjalan di `http://localhost:3001`.
+Biarkan terminal backend berjalan. Buka `http://localhost:3001/api/health` dan pastikan respons memuat `"status":"ok"`.
 
 ### 2. Menjalankan Frontend
+
+Buka terminal kedua dari root repo. Vite meneruskan permintaan `/api` ke backend di port 3001. Jika Vite menampilkan `ECONNREFUSED`, periksa proses backend dan nilai `PORT` di terminal pertama.
 ```bash
 cd frontend
 bun install

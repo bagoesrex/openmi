@@ -20,10 +20,18 @@ try {
     const page = await browser.newPage();
     await page.addInitScript(() => localStorage.setItem("openmi_token", "dashboard-test"));
     let created = 0;
+    let streamAttempts = 0;
     const deleted = new Set<string>();
     const late = Promise.withResolvers<void>();
     await page.route("**/api/**", async route => {
       const path = new URL(route.request().url()).pathname;
+      if (path.endsWith("/logs/stream")) {
+        assert.equal(new URL(route.request().url()).search, "");
+        assert.equal(route.request().headers().authorization, "Bearer dashboard-test");
+        if (++streamAttempts === 1) return route.fulfill({ status: 503 });
+        const log = { id: 1, timestamp: 1, action: "CONNECTED", message: "Stream recovered" };
+        return route.fulfill({ contentType: "text/event-stream", body: `: connected\n\ndata: ${JSON.stringify(log)}\n\n` });
+      }
       if (path.endsWith("/qr/session")) {
         const id = String(++created);
         if (id === "1") {
@@ -43,6 +51,7 @@ try {
     });
 
     await page.goto(server.url.href);
+    await page.getByText("Stream recovered").waitFor();
     const firstRequest = page.waitForRequest(request => request.url().endsWith("/qr/session"));
     await page.getByRole("button", { name: "Add Account" }).click();
     await firstRequest;

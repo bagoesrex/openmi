@@ -25,7 +25,8 @@ export function createLogsApi(db: Database) {
             logRepo.clearAll();
             return { success: true };
           })
-          .get("/api/logs/stream", () => {
+          .get("/api/logs/stream", ({ request, server }) => {
+            server?.timeout(request, 0);
             let unsubscribe: (() => void) | null = null;
             let pingInterval: any = null;
 

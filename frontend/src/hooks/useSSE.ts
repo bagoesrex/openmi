@@ -1,11 +1,10 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect } from "react";
 import type { ExecutionLog } from "../types";
-import { fetchRecentLogs, getSSEUrl, clearAllLogs } from "../lib/api";
+import { fetchRecentLogs, openLogStream, clearAllLogs } from "../lib/api";
 
 export function useSSE(token: string | null) {
   const [logs, setLogs] = useState<ExecutionLog[]>([]);
   const [isConnected, setIsConnected] = useState<boolean>(false);
-  const eventSourceRef = useRef<EventSource | null>(null);
 
   // Initial load of history
   useEffect(() => {
@@ -22,37 +21,48 @@ export function useSSE(token: string | null) {
   // Connect to SSE stream
   useEffect(() => {
     if (!token) {
-      if (eventSourceRef.current) {
-        eventSourceRef.current.close();
-        eventSourceRef.current = null;
-      }
       setIsConnected(false);
       return;
     }
+    const controller = new AbortController();
+    let retry: ReturnType<typeof setTimeout>;
 
-    const sseUrl = getSSEUrl(token);
-    const es = new EventSource(sseUrl);
-    eventSourceRef.current = es;
-
-    es.onopen = () => {
-      setIsConnected(true);
-    };
-
-    es.onmessage = (event) => {
+    async function connect(activeToken: string) {
       try {
-        const newLog: ExecutionLog = JSON.parse(event.data);
-        setLogs((prev) => [newLog, ...prev.slice(0, 99)]); // Keep latest 100 entries
-      } catch (err) {
-        console.warn("Could not parse SSE message:", event.data);
+        const reader = await openLogStream(activeToken, controller.signal);
+        try {
+          if (controller.signal.aborted) return;
+          setIsConnected(true);
+          let pending = "";
+          while (!controller.signal.aborted) {
+            const { value, done } = await reader.read();
+            if (done || controller.signal.aborted) break;
+            // OpenMi sends one JSON data line per event. A network chunk may split any line.
+            const lines = (pending + value).split("\n");
+            pending = lines.pop()!;
+            for (const line of lines) {
+              if (!line.startsWith("data:")) continue;
+              const log: ExecutionLog = JSON.parse(line.slice(5));
+              setLogs(prev => [log, ...prev.slice(0, 99)]);
+            }
+          }
+        } finally {
+          await reader.cancel().catch(() => {});
+          reader.releaseLock();
+        }
+      } catch {
+        // The dev proxy and backend can restart independently.
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsConnected(false);
+          retry = setTimeout(() => void connect(activeToken), 3000);
+        }
       }
-    };
-
-    es.onerror = () => {
-      setIsConnected(false);
-    };
-
+    }
+    void connect(token);
     return () => {
-      es.close();
+      controller.abort();
+      clearTimeout(retry);
     };
   }, [token]);
 
