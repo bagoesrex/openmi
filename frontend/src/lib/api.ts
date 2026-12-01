@@ -122,6 +122,7 @@ export async function createQrSession(): Promise<QrSessionResponse> {
   const res = await fetch(`${API_BASE}/api/accounts/qr/session`, {
     method: "POST",
     headers: getHeaders(),
+    signal: AbortSignal.timeout(20_000),
   });
 
   if (!res.ok) {
@@ -135,8 +136,10 @@ export async function createQrSession(): Promise<QrSessionResponse> {
 export async function checkQrStatus(sessionId: string): Promise<QrStatusResponse> {
   const res = await fetch(`${API_BASE}/api/accounts/qr/session/${sessionId}/status`, {
     headers: getHeaders(),
+    signal: AbortSignal.timeout(15_000),
   });
 
+  if (res.status === 404) return { status: "EXPIRED" };
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.error || "Failed to check QR status");

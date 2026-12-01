@@ -167,15 +167,14 @@ export function App() {
         </div>
       </main>
 
-      <AccountModal
-        isOpen={isModalOpen}
+      {isModalOpen && <AccountModal
         onClose={() => {
           setIsModalOpen(false);
           setEditingAccount(null);
         }}
         onSubmit={handleCreateOrUpdateAccount}
         initialAccount={editingAccount}
-      />
+      />}
     </div>
   );
 }

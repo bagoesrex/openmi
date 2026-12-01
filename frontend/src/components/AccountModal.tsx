@@ -1,31 +1,29 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect } from "react";
 import type { Account, NewAccountInput, QrSessionResponse, QrPollStatus, TimingMode } from "../types";
 import { X, ShieldAlert, QrCode, KeyRound, RefreshCw, CheckCircle2, Smartphone } from "lucide-react";
 import { createQrSession, checkQrStatus, cancelQrSession } from "../lib/api";
 
 interface AccountModalProps {
-  isOpen: boolean;
   onClose: () => void;
   onSubmit: (input: NewAccountInput) => Promise<void>;
   initialAccount?: Account | null;
 }
 
 export const AccountModal: React.FC<AccountModalProps> = ({
-  isOpen,
   onClose,
   onSubmit,
   initialAccount,
 }) => {
-  const [activeTab, setActiveTab] = useState<"qr" | "manual">("qr");
-  const [label, setLabel] = useState("");
-  const [region, setRegion] = useState("global");
-  const [cUserId, setCUserId] = useState("");
-  const [serviceToken, setServiceToken] = useState("");
-  const [deviceId, setDeviceId] = useState("");
-  const [proxyUrl, setProxyUrl] = useState("");
-  const [autoApplyEnabled, setAutoApplyEnabled] = useState(true);
-  const [timingMode, setTimingMode] = useState<TimingMode>("asia");
-  const [customTimings, setCustomTimings] = useState("");
+  const [activeTab, setActiveTab] = useState<"qr" | "manual">(initialAccount ? "manual" : "qr");
+  const [label, setLabel] = useState(initialAccount?.label || "");
+  const [region, setRegion] = useState(initialAccount?.region || "global");
+  const [cUserId, setCUserId] = useState(initialAccount?.cUserId || "");
+  const [serviceToken, setServiceToken] = useState(initialAccount?.serviceToken || "");
+  const [deviceId, setDeviceId] = useState(initialAccount?.deviceId || "");
+  const [proxyUrl, setProxyUrl] = useState(initialAccount?.proxyUrl || "");
+  const [autoApplyEnabled, setAutoApplyEnabled] = useState(initialAccount ? initialAccount.autoApplyEnabled === 1 : true);
+  const [timingMode, setTimingMode] = useState<TimingMode>(initialAccount?.timingMode || "asia");
+  const [customTimings, setCustomTimings] = useState(initialAccount?.customTimings || "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -34,107 +32,64 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   const [qrLoading, setQrLoading] = useState(false);
   const [qrStatus, setQrStatus] = useState<QrPollStatus>("WAITING");
   const [qrError, setQrError] = useState<string | null>(null);
-  const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [qrAttempt, setQrAttempt] = useState(0);
+  const startQrSession = () => setQrAttempt(attempt => attempt + 1);
 
-  const stopPolling = () => {
-    if (pollIntervalRef.current) {
-      clearInterval(pollIntervalRef.current);
-      pollIntervalRef.current = null;
-    }
-  };
-
-  const startQrSession = async () => {
-    stopPolling();
-    if (qrSession?.sessionId) {
-      cancelQrSession(qrSession.sessionId);
-    }
-
+  useEffect(() => {
+    if (activeTab !== "qr") return;
+    let closed = false;
+    let sessionId: string | undefined;
+    let timer: ReturnType<typeof setTimeout>;
+    setQrSession(null);
     setQrLoading(true);
     setQrError(null);
     setQrStatus("WAITING");
 
-    try {
-      const session = await createQrSession();
-      setQrSession(session);
+    function showError(err: unknown) {
+      if (closed) return;
       setQrLoading(false);
-
-      // Start polling status
-      pollIntervalRef.current = setInterval(async () => {
-        try {
-          const res = await checkQrStatus(session.sessionId);
-          setQrStatus(res.status);
-
-          if (res.status === "SUCCESS") {
-            stopPolling();
-            if (res.cUserId) setCUserId(res.cUserId);
-            if (res.serviceToken) setServiceToken(res.serviceToken);
-            if (!label && res.cUserId) {
-              setLabel(`Xiaomi-${res.cUserId.slice(-4)}`);
-            }
-          } else if (res.status === "EXPIRED" || res.status === "ERROR") {
-            stopPolling();
-            if (res.error) setQrError(res.error);
-          }
-        } catch (err: any) {
-          // Keep polling unless session failed completely
-        }
-      }, 2000);
-    } catch (err: any) {
-      setQrLoading(false);
-      setQrError(err.message || "Failed to initialize Xiaomi QR session");
+      setQrError(err instanceof Error ? err.message : "QR session failed");
       setQrStatus("ERROR");
     }
-  };
 
-  useEffect(() => {
-    if (initialAccount) {
-      setActiveTab("manual");
-      setLabel(initialAccount.label);
-      setRegion(initialAccount.region || "global");
-      setCUserId(initialAccount.cUserId);
-      setServiceToken(initialAccount.serviceToken);
-      setDeviceId(initialAccount.deviceId || "");
-      setProxyUrl(initialAccount.proxyUrl || "");
-      setAutoApplyEnabled(initialAccount.autoApplyEnabled === 1);
-      setTimingMode(initialAccount.timingMode || "asia");
-      setCustomTimings(initialAccount.customTimings || "");
-    } else {
-      setActiveTab("qr");
-      setLabel("");
-      setRegion("global");
-      setCUserId("");
-      setServiceToken("");
-      setDeviceId("");
-      setProxyUrl("");
-      setAutoApplyEnabled(true);
-      setTimingMode("asia");
-      setCustomTimings("");
+    async function poll(id: string) {
+      try {
+        const result = await checkQrStatus(id);
+        if (closed) return;
+        setQrStatus(result.status);
+        if (result.status === "SUCCESS") {
+          if (!result.cUserId || !result.serviceToken) throw new Error("Incomplete QR login");
+          const userId = result.cUserId;
+          setCUserId(userId);
+          setServiceToken(result.serviceToken);
+          setLabel(current => current || `Xiaomi-${userId.slice(-4)}`);
+        } else if (result.status === "ERROR") {
+          setQrError(result.error || "Authorization failed");
+        } else if (result.status !== "EXPIRED") {
+          timer = setTimeout(() => void poll(id), 2000);
+        }
+      } catch (err) {
+        showError(err);
+      }
     }
-    setError(null);
-    setQrSession(null);
-    setQrError(null);
-    setQrStatus("WAITING");
 
-    if (isOpen && (!initialAccount || activeTab === "qr")) {
-      startQrSession();
-    }
+    createQrSession().then(session => {
+      if (closed) {
+        void cancelQrSession(session.sessionId);
+        return;
+      }
+      sessionId = session.sessionId;
+      setQrSession(session);
+      setQrLoading(false);
+      timer = setTimeout(() => void poll(session.sessionId), 2000);
+    }).catch(showError);
 
     return () => {
-      stopPolling();
-      if (qrSession?.sessionId) {
-        cancelQrSession(qrSession.sessionId);
-      }
+      closed = true;
+      clearTimeout(timer);
+      if (sessionId) void cancelQrSession(sessionId);
     };
-  }, [initialAccount, isOpen]);
-
-  const handleTabChange = (tab: "qr" | "manual") => {
-    setActiveTab(tab);
-    if (tab === "qr" && !qrSession && !qrLoading) {
-      startQrSession();
-    }
-  };
-
-  if (!isOpen) return null;
+  }, [activeTab, qrAttempt]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -186,7 +141,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
         <div className="flex items-center gap-1 p-1 bg-slate-100/80 rounded-xl mb-4 shrink-0 text-xs font-medium">
           <button
             type="button"
-            onClick={() => handleTabChange("qr")}
+            onClick={() => setActiveTab("qr")}
             className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg transition-all cursor-pointer ${
               activeTab === "qr"
                 ? "bg-white text-orange-600 shadow-xs font-semibold"
@@ -198,7 +153,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => handleTabChange("manual")}
+            onClick={() => setActiveTab("manual")}
             className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg transition-all cursor-pointer ${
               activeTab === "manual"
                 ? "bg-white text-orange-600 shadow-xs font-semibold"
