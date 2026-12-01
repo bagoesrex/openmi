@@ -89,7 +89,7 @@ openmi/
 │   ├── scripts/
 │   │   ├── capture-cookies.ts     # Interactive Chrome cookie capture tool
 │   │   └── run-e2e.ts             # Full-Stack Playwright automated test runner
-│   ├── tests/                     # Unit & Integration tests (bun:test, 26 tests)
+│   ├── tests/                     # Unit & Integration tests (bun:test)
 │   ├── openmi.service             # Systemd service unit template untuk VPS
 │   ├── .env.example               # Template environment backend
 │   └── package.json
@@ -161,6 +161,8 @@ Buka `http://localhost:3000` di browser Anda. Masukkan `MASTER_PASSWORD` yang te
    cp .env.example .env
    nano .env # Set MASTER_PASSWORD, JWT_SECRET, dan CORS_ORIGIN
    ```
+   Isi `MASTER_PASSWORD` dan `JWT_SECRET` dengan dua nilai rahasia yang berbeda. Service produksi menolak nilai kosong dan kredensial contoh lama. Set `CORS_ORIGIN` ke origin dashboard, misalnya `https://openmi.vercel.app`.
+
 3. Pasang Systemd Service:
    ```bash
    cp openmi.service /etc/systemd/system/openmi.service
@@ -174,7 +176,7 @@ Buka `http://localhost:3000` di browser Anda. Masukkan `MASTER_PASSWORD` yang te
 1. Hubungkan repository ini ke akun Vercel Anda.
 2. File `vercel.json` di root akan otomatis mengarahkan build ke direktori `frontend/`.
 3. Tambahkan Environment Variable di Vercel Dashboard:
-   - `VITE_API_BASE_URL`: URL backend VPS Anda (misalnya `https://api.domainanda.com` atau `http://ip-vps:3001`)
+   - `VITE_API_BASE_URL`: URL HTTPS backend VPS Anda, misalnya `https://api.domainanda.com`. Browser memblokir akses API HTTP dari dashboard HTTPS
 4. Klik **Deploy**. Dashboard OpenMi siap diakses.
 
 ---
@@ -182,9 +184,12 @@ Buka `http://localhost:3000` di browser Anda. Masukkan `MASTER_PASSWORD` yang te
 ## Menjalankan Pengujian (Testing)
 
 ```bash
-# 1. Unit & Integration Test backend (100% native bun:test, 26 tests across 6 files)
+# 1. Unit & integration test backend
 cd backend
 bun test
+
+# Opsional di VPS: buat sesi QR Xiaomi, ambil gambar, lalu batalkan sesi
+OPENMI_LIVE_QR=1 bun test tests/qr-auth.test.ts
 
 # 2. Automated Full-Stack E2E Test (Playwright Chromium, 16 test scenarios)
 # Menguji alur Login, CRUD Akun, Live Cookie Test, SSE Sync, QR Code Login, Burst Test, dan SQLite Clear
@@ -194,4 +199,6 @@ bun run test:e2e
 cd ../frontend
 bun run build
 ```
-Semua unit test backend berjalan instan (< 1 detik) dan suite E2E memvalidasi seluruh fungsionalitas UI secara komprehensif.
+Untuk menguji modal QR dengan Chromium headless dan API simulasi, jalankan `bun ../backend/scripts/test-qr-dashboard.ts` dari `frontend/` sesudah build. Pengujian ini mencakup modal ditutup saat permintaan masih berjalan, sesi hilang setelah backend restart, dan percobaan ulang.
+
+Login QR pada VPS hanya membutuhkan Bun dan koneksi HTTPS keluar ke Xiaomi. Browser pengguna juga perlu bisa memuat gambar QR dari Xiaomi. Persetujuan scan di ponsel dan pertukaran kredensial asli memerlukan akun pengguna. Sesi QR disimpan dalam memori satu proses backend. Setelah proses restart, gunakan **Refresh** untuk membuat sesi baru.
