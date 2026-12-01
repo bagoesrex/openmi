@@ -23,14 +23,21 @@ export function createApp(db: Database) {
         credentials: true,
       })
     )
-    .onError(({ code, error, set }) => {
-      console.error(`[OpenMi Error] code=${code}:`, error);
+    .onError(({ code, error, set, route }) => {
+      const production = process.env.NODE_ENV === "production";
+      const message = error instanceof Error ? error.message : "Request failed";
+      console.error(`[OpenMi Error] code=${code}`, production ? {
+        timestamp: Date.now(),
+        route,
+        name: error instanceof Error ? error.name : code,
+        stack: error instanceof Error ? error.stack?.split("\n").filter(line => line.trimStart().startsWith("at ")).join("\n") : undefined,
+      } : error);
 
       if (code === "VALIDATION") {
         set.status = 400;
         return {
           error: "Validation failed",
-          details: error.message,
+          details: production ? undefined : message,
         };
       }
 
@@ -40,16 +47,16 @@ export function createApp(db: Database) {
       }
 
       // Check for auth errors
-      if (error.message?.includes("token") || error.message?.includes("authentication")) {
+      if (set.status === 401) {
         set.status = 401;
-        return { error: error.message };
+        return { error: message };
       }
 
       set.status = 500;
       return {
         error: "Internal server error",
-        message: error.message,
-        stack: process.env.NODE_ENV === "production" ? undefined : error.stack,
+        message: production ? undefined : message,
+        stack: !production && error instanceof Error ? error.stack : undefined,
       };
     })
     .get("/api/health", () => ({ status: "ok", timestamp: Date.now() }))

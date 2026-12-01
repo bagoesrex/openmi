@@ -21,7 +21,7 @@ export const authPlugin = new Elysia({ name: "auth-plugin" })
       exp: "7d",
     })
   )
-  .derive({ as: "scoped" }, async ({ jwt, headers, query, set }) => {
+  .derive({ as: "global" }, async ({ jwt, headers, query, set }) => {
     return {
       async verifyAuth() {
         const authHeader = headers["authorization"];
@@ -60,7 +60,7 @@ export const authPlugin = new Elysia({ name: "auth-plugin" })
 
       const token = await jwt.sign({
         sub: "openmi-admin",
-        iat: Math.floor(Date.now() / 1000),
+        iat: true,
       });
 
       return {

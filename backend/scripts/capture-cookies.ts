@@ -6,7 +6,6 @@ async function verifyWithXiaomiApi(cUserId: string, serviceToken: string, tokenN
   console.log("\n=======================================================");
   console.log(` Menguji cookie [${tokenName}] ke endpoint Xiaomi API...`);
   console.log(` cUserId: ${cUserId}`);
-  console.log(` token  : ${serviceToken.substring(0, 25)}...`);
   console.log("=======================================================");
 
   const url = `https://new.c.mi.com/${region}/user/bl-switch/state`;
@@ -22,15 +21,19 @@ async function verifyWithXiaomiApi(cUserId: string, serviceToken: string, tokenN
 
     const data = await res.json();
     console.log("HTTP Status:", res.status);
-    console.log("Xiaomi API Response:\n", JSON.stringify(data, null, 2));
+    if (!data || typeof data !== "object" || !("code" in data)) {
+      throw new Error("Respons Xiaomi tidak memiliki kode status");
+    }
+    const state: Record<string, unknown> = "data" in data && data.data && typeof data.data === "object"
+      ? data.data as Record<string, unknown> : {};
 
     if (data.code === 0) {
       console.log(`\n🎉 [SUCCESS] KREDENSIAL VALID 100%!`);
-      console.log(`- button_state : ${data.data?.button_state ?? data.data?.buttonState}`);
-      console.log(`- is_pass      : ${data.data?.is_pass ?? data.data?.isPass}`);
-      console.log(`- deadline     : ${data.data?.deadline_format ?? data.data?.deadlineFormat ?? "N/A"}`);
+      console.log(`- button_state : ${state.button_state ?? state.buttonState}`);
+      console.log(`- is_pass      : ${state.is_pass ?? state.isPass}`);
+      console.log(`- deadline     : ${state.deadline_format ?? state.deadlineFormat ?? "N/A"}`);
     } else {
-      console.log(`\n[RESPONSE] Server Xiaomi mengembalikan code: ${data.code} (${data.message})`);
+      console.log(`\n[RESPONSE] Server Xiaomi mengembalikan code: ${data.code}`);
     }
     return data;
   } catch (err: any) {
@@ -121,7 +124,7 @@ async function main() {
 
   console.log(`\nTotal ${capturedCookies.length} cookie ditemukan.`);
   console.log("---------------------------------------------------------------------------------------------------");
-  console.log("| Nama Cookie               | Domain                         | Value (Preview)      | HTTP |");
+  console.log("| Nama Cookie               | Domain                         | HTTP |");
   console.log("---------------------------------------------------------------------------------------------------");
 
   let cUserId = "";
@@ -130,9 +133,8 @@ async function main() {
   let newBbsServiceToken = "";
 
   for (const c of capturedCookies) {
-    const valPreview = c.value.length > 25 ? `${c.value.substring(0, 22)}...` : c.value || "<EMPTY>";
     console.log(
-      `| ${c.name.padEnd(25)} | ${c.domain.padEnd(30)} | ${valPreview.padEnd(20)} | ${c.httpOnly ? "Yes" : "No "} |`
+      `| ${c.name.padEnd(25)} | ${c.domain.padEnd(30)} | ${c.httpOnly ? "Yes" : "No "} |`
     );
 
     if (c.name === "cUserId" && c.value) cUserId = c.value;
@@ -148,7 +150,7 @@ async function main() {
 
   console.log("HASIL EKSTRAKSI KREDENSIAL XIAOMI:");
   console.log(`cUserId      : ${cUserId || "KOSONG"}`);
-  console.log(`serviceToken : ${activeToken ? activeToken.substring(0, 30) + "... (Length: " + activeToken.length + ")" : "KOSONG"}`);
+  console.log(`serviceToken : ${activeToken ? "TERSEDIA" : "KOSONG"}`);
 
   // Save to file
   const outputPath = path.resolve(process.cwd(), "captured-cookies.json");
