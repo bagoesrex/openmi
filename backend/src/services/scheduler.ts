@@ -40,26 +40,44 @@ async function waitUntilTimestamp(
   nowFn: () => number,
   signal?: AbortSignal
 ): Promise<boolean> {
-  if (signal?.aborted) return false;
-  const remaining = targetMs - nowFn();
-  if (remaining > 14) {
+  while (!signal?.aborted) {
+    const remaining = targetMs - nowFn();
+    if (remaining <= 14) break;
     await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, remaining - 8);
       const onAbort = () => {
         clearTimeout(timer);
         resolve();
       };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      }, remaining - 8);
       signal?.addEventListener("abort", onAbort, { once: true });
     });
   }
   if (signal?.aborted) return false;
 
-  // Bounded precision spin-check for the final <=8ms
-  const spinDeadline = performance.now() + 15;
+  // Bounded precision spin-check for the final <=14ms
+  const spinDeadline = performance.now() + 25;
   while (!signal?.aborted && nowFn() < targetMs && performance.now() < spinDeadline) {
     // tight spin for sub-ms timer accuracy
   }
   return !signal?.aborted;
+}
+
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted || ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 function persistRunAndLogs(
@@ -211,7 +229,11 @@ export async function executeAccountRun(params: {
       } else if (ev.action === "PROVISIONAL_100003") {
         needsStatusResolve = true;
         try {
-          const check = await checkUserState(account, { timeoutMs: 3000, baseUrl });
+          const check = await checkUserState(account, {
+            timeoutMs: 3000,
+            deviceId: generateDeviceId(),
+            baseUrl,
+          });
           const st = evaluateAccountStatus(check.parsed);
           if (st.status === "APPROVED") {
             confirmedVerdict = "SUCCESS";
@@ -251,7 +273,11 @@ export async function executeAccountRun(params: {
 
   if (!dryRun && !confirmedVerdict && needsStatusResolve) {
     try {
-      const resolved = await checkUserState(account, { timeoutMs: 3500, baseUrl });
+      const resolved = await checkUserState(account, {
+        timeoutMs: 3500,
+        deviceId: generateDeviceId(),
+        baseUrl,
+      });
       const st = evaluateAccountStatus(resolved.parsed);
       if (st.status === "APPROVED") {
         confirmedVerdict = "SUCCESS";
@@ -264,6 +290,20 @@ export async function executeAccountRun(params: {
       }
     } catch {
       // leave as ambiguous/quota
+    }
+  }
+
+  if (!dryRun && confirmedVerdict === "SUCCESS" && !confirmedDeadline) {
+    try {
+      const resolved = await checkUserState(account, {
+        timeoutMs: 3000,
+        deviceId: generateDeviceId(),
+        baseUrl,
+      });
+      const st = evaluateAccountStatus(resolved.parsed);
+      if (st.deadlineFormat) confirmedDeadline = st.deadlineFormat;
+    } catch {
+      // deadline lookup is best-effort
     }
   }
 
@@ -489,7 +529,10 @@ export async function runPreCheck(
       } catch (err) {
         // Keep account armed on network errors
         armed.push(acc);
-        const msg = err instanceof Error ? err.message : "Pre-check network error";
+        const msg = redactSecretText(
+          err instanceof Error ? err.message : "Pre-check network error",
+          [acc.serviceToken]
+        );
         logs.push({
           accountId: acc.id,
           timestamp: Date.now(),
@@ -584,6 +627,19 @@ export async function runSingleManualApply(
   } else if (last.ev.action === "SUCCESS") {
     verdict = "SUCCESS";
     if (last.res.parsed.deadlineFormat) deadline = last.res.parsed.deadlineFormat;
+    if (!deadline) {
+      try {
+        const check = await checkUserState(account, {
+          timeoutMs: 3000,
+          deviceId: generateDeviceId(),
+          baseUrl: options?.baseUrl,
+        });
+        const st = evaluateAccountStatus(check.parsed);
+        if (st.deadlineFormat) deadline = st.deadlineFormat;
+      } catch {
+        // deadline lookup is best-effort
+      }
+    }
     accountRepo.update(account.id, {
       accountStatus: "APPROVED",
       deadlineFormat: deadline,
@@ -602,7 +658,11 @@ export async function runSingleManualApply(
     });
   } else if (last.ev.needsStatusResolve) {
     try {
-      const check = await checkUserState(account, { timeoutMs: 3500, baseUrl: options?.baseUrl });
+      const check = await checkUserState(account, {
+        timeoutMs: 3500,
+        deviceId: generateDeviceId(),
+        baseUrl: options?.baseUrl,
+      });
       const st = evaluateAccountStatus(check.parsed);
       if (st.status === "APPROVED") {
         verdict = "SUCCESS";
@@ -614,6 +674,13 @@ export async function runSingleManualApply(
       } else if (st.status === "EXPIRED") {
         verdict = "EXPIRED";
         accountRepo.update(account.id, { sessionValid: 0, accountStatus: "EXPIRED" });
+      } else if (st.status === "BLOCKED") {
+        verdict = "BLOCKED";
+        accountRepo.update(account.id, {
+          accountStatus: "BLOCKED",
+          deadlineFormat: st.deadlineFormat,
+          lastApplyResult: last.ev.applyResult,
+        });
       }
     } catch {
       // keep ambiguous
@@ -675,7 +742,9 @@ export function startScheduler(
   options?: { baseUrl?: string; disableBackgroundLoop?: boolean }
 ): SchedulerController {
   let stopped = false;
+  const stopController = new AbortController();
   let nextTargetMs = getNextTargetMidnightMs();
+  const probeUrl = options?.baseUrl ? `${options.baseUrl}/bl-switch/value` : undefined;
 
   const preWarmConnections = async (accounts: Account[]) => {
     const proxies = new Set<string | null>([null]);
@@ -691,9 +760,7 @@ export function startScheduler(
 
   const loop = async () => {
     await syncTime().catch(() => null);
-    await probeLatency({ url: options?.baseUrl ? `${options.baseUrl}/bl-switch/value` : undefined }).catch(
-      () => null
-    );
+    await probeLatency({ url: probeUrl }).catch(() => null);
 
     while (!stopped) {
       nextTargetMs = getNextTargetMidnightMs();
@@ -701,28 +768,46 @@ export function startScheduler(
       const msUntil = nextTargetMs - now;
 
       if (msUntil > 65_000) {
-        await Bun.sleep(Math.min(30_000, msUntil - 64_000));
+        await sleepAbortable(Math.min(30_000, msUntil - 64_000), stopController.signal);
         continue;
       }
 
       // T-60s: force NTP sync
-      await waitUntilTimestamp(nextTargetMs - 60_000, getCalibratedNow);
-      if (stopped) break;
+      if (!(await waitUntilTimestamp(nextTargetMs - 60_000, getCalibratedNow, stopController.signal))) {
+        break;
+      }
       const ntpState = await syncTime();
-
-      // T-45s: RTT probe
-      await waitUntilTimestamp(nextTargetMs - 45_000, getCalibratedNow);
       if (stopped) break;
-      const latencyState = await probeLatency({
-        url: options?.baseUrl ? `${options.baseUrl}/bl-switch/value` : undefined,
-      });
+
+      // T-45s: Direct + per-proxy RTT probe
+      if (!(await waitUntilTimestamp(nextTargetMs - 45_000, getCalibratedNow, stopController.signal))) {
+        break;
+      }
+      const latencyState = await probeLatency({ url: probeUrl });
+      const proxyLatencies = new Map<string, LatencyState>();
+      const uniqueProxies = [
+        ...new Set(
+          repos.accountRepo
+            .getEnabled()
+            .map((a) => a.proxyUrl)
+            .filter((p): p is string => Boolean(p))
+        ),
+      ];
+      await Promise.all(
+        uniqueProxies.map(async (proxy) => {
+          const res = await probeLatency({ url: probeUrl, proxy });
+          proxyLatencies.set(proxy, res);
+        })
+      );
+      if (stopped) break;
 
       // T-30s: Parallel pre-check
-      await waitUntilTimestamp(nextTargetMs - 30_000, getCalibratedNow);
-      if (stopped) break;
+      if (!(await waitUntilTimestamp(nextTargetMs - 30_000, getCalibratedNow, stopController.signal))) {
+        break;
+      }
       const enabled = repos.accountRepo.getEnabled();
       if (enabled.length === 0) {
-        await Bun.sleep(35_000);
+        await sleepAbortable(35_000, stopController.signal);
         continue;
       }
       const armed = await runPreCheck(enabled, repos.accountRepo, repos.runRepo, repos.logRepo, {
@@ -733,41 +818,47 @@ export function startScheduler(
         baseUrl: options?.baseUrl,
       });
       if (armed.length === 0) {
-        await Bun.sleep(35_000);
+        await sleepAbortable(35_000, stopController.signal);
         continue;
       }
 
       // T-15s: TLS pre-warm
-      await waitUntilTimestamp(nextTargetMs - 15_000, getCalibratedNow);
-      if (stopped) break;
+      if (!(await waitUntilTimestamp(nextTargetMs - 15_000, getCalibratedNow, stopController.signal))) {
+        break;
+      }
       await preWarmConnections(armed);
+      if (stopped) break;
 
       // T-5s: Arm burst waves
-      await waitUntilTimestamp(nextTargetMs - 5_000, getCalibratedNow);
-      if (stopped) break;
+      if (!(await waitUntilTimestamp(nextTargetMs - 5_000, getCalibratedNow, stopController.signal))) {
+        break;
+      }
       const baseMinuteMs = nextTargetMs - 60_000;
       await Promise.all(
-        armed.map((acc) =>
-          executeAccountRun({
+        armed.map((acc) => {
+          const accLatency = acc.proxyUrl
+            ? (proxyLatencies.get(acc.proxyUrl) ?? latencyState)
+            : latencyState;
+          return executeAccountRun({
             account: acc,
             triggerType: "SCHEDULED",
             targetMidnightMs: nextTargetMs,
-            offsetsSec: resolveBurstOffsets(acc.timingMode, latencyState.oneWayMs, acc.customTimings),
+            offsetsSec: resolveBurstOffsets(acc.timingMode, accLatency.oneWayMs, acc.customTimings),
             baseMinuteMs,
             ntpState,
-            latencyState,
+            latencyState: accLatency,
             preCheckStatus: acc.accountStatus,
             accountRepo: repos.accountRepo,
             runRepo: repos.runRepo,
             logRepo: repos.logRepo,
             db,
             baseUrl: options?.baseUrl,
-          })
-        )
+          });
+        })
       );
 
       // Move past midnight before next loop iteration
-      await Bun.sleep(2000);
+      await sleepAbortable(2000, stopController.signal);
     }
   };
 
@@ -778,6 +869,7 @@ export function startScheduler(
   return {
     stop() {
       stopped = true;
+      stopController.abort("scheduler stopped");
     },
     getNextTargetMs() {
       nextTargetMs = getNextTargetMidnightMs();
@@ -791,7 +883,7 @@ export function startScheduler(
       if (!acc) throw new Error("Account not found");
       const ntpState = getTimeState();
       const latencyState = await probeLatency({
-        url: options?.baseUrl ? `${options.baseUrl}/bl-switch/value` : undefined,
+        url: probeUrl,
         proxy: acc.proxyUrl,
       });
       const offsetsSec = resolveBurstOffsets(acc.timingMode, latencyState.oneWayMs, acc.customTimings);
@@ -827,14 +919,17 @@ export function startScheduler(
         });
       }
       const ntpState = getTimeState();
-      const latencyState = getLatencyState();
+      const latencyState = await probeLatency({
+        url: probeUrl,
+        proxy: acc.proxyUrl,
+      });
       const offsetsSec = resolveBurstOffsets(acc.timingMode, latencyState.oneWayMs, acc.customTimings);
       const anchorStartMs = getCalibratedNow() + 100;
       const baseMinuteMs = anchorStartMs - offsetsSec[0] * 1000;
       return executeAccountRun({
         account: acc,
         triggerType: "MANUAL_APPLY",
-        targetMidnightMs: getNextTargetMidnightMs(),
+        targetMidnightMs: anchorStartMs + Math.round((60 - offsetsSec[0]) * 1000),
         offsetsSec,
         baseMinuteMs,
         ntpState,

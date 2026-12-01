@@ -29,10 +29,12 @@ export async function probeLatency(options?: {
   samples?: number;
   proxy?: string | null;
   timeoutMs?: number;
+  persist?: boolean;
 }): Promise<LatencyState> {
   const url = options?.url ?? DEFAULT_PROBE_URL;
   const totalSamples = Math.max(2, options?.samples ?? 4);
   const timeoutMs = options?.timeoutMs ?? 2500;
+  const shouldPersist = options?.persist ?? !options?.proxy;
   const rtts: number[] = [];
 
   for (let i = 0; i < totalSamples; i += 1) {
@@ -58,14 +60,18 @@ export async function probeLatency(options?: {
   }
 
   if (rtts.length === 0) {
-    currentLatencyState = {
+    const failed: LatencyState = {
       coldConnectMs: 0,
       warmRttMedianMs: 200,
       oneWayMs: 100,
       measuredAt: Date.now(),
       source: "probe-failed",
     };
-    return getLatencyState();
+    if (shouldPersist) {
+      currentLatencyState = failed;
+      return getLatencyState();
+    }
+    return failed;
   }
 
   const coldConnectMs = rtts[0];
@@ -73,14 +79,18 @@ export async function probeLatency(options?: {
   const warmRttMedianMs = median(warmSamples);
   const oneWayMs = Math.max(2, Math.round(warmRttMedianMs / 2));
 
-  currentLatencyState = {
+  const measured: LatencyState = {
     coldConnectMs,
     warmRttMedianMs,
     oneWayMs,
     measuredAt: Date.now(),
     source: options?.proxy ? "proxy-probe" : "direct-probe",
   };
-  return getLatencyState();
+  if (shouldPersist) {
+    currentLatencyState = measured;
+    return getLatencyState();
+  }
+  return measured;
 }
 
 export function getLatencyState(): LatencyState {

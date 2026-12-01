@@ -2,7 +2,7 @@ import { Elysia, t } from "elysia";
 import type { createAccountRepo, createLogRepo } from "../db/repository";
 import type { Account, TimingMode } from "../domain/types";
 import { logBroadcaster } from "../services/broadcaster";
-import { redactToken } from "../services/runs";
+import { redactSecretText, redactToken } from "../services/runs";
 import type { SchedulerController } from "../services/scheduler";
 import { checkUserState, validateProxyUrl } from "../services/xiaomi/client";
 import { generateDeviceId } from "../services/xiaomi/burst";
@@ -172,13 +172,16 @@ export function createAccountRoutes(options: {
           action: "CHECK_STATE",
           resultCode: res.parsed.code,
           message: `[${acc.label}] Test Status -> ${ev.status} (${ev.message})`,
-          rawPayload: res.rawBody.slice(0, 300),
+          rawPayload: redactSecretText(res.rawBody.slice(0, 300), [acc.serviceToken]),
         });
         logBroadcaster.broadcast(log);
         return toPublicAccount(updated!);
       } catch (err) {
         set.status = 502;
-        const msg = err instanceof Error ? err.message : "Failed to reach Xiaomi API";
+        const msg = redactSecretText(
+          err instanceof Error ? err.message : "Failed to reach Xiaomi API",
+          [acc.serviceToken]
+        );
         const log = logRepo.insert({
           accountId: acc.id,
           timestamp: Date.now(),

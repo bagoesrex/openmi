@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api } from "../lib/api";
+import { ApiError, api } from "../lib/api";
 
 const STORAGE_KEY = "openmi_v2_jwt";
 
@@ -24,8 +24,13 @@ export function useAuth() {
       .then(() => {
         if (!cancelled) setChecking(false);
       })
-      .catch(() => {
-        if (!cancelled) logout();
+      .catch((err) => {
+        if (cancelled) return;
+        if (err instanceof ApiError && err.status === 401) {
+          logout();
+        } else {
+          setChecking(false);
+        }
       });
     return () => {
       cancelled = true;

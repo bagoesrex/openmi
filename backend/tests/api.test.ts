@@ -40,7 +40,11 @@ describe("Elysia REST API, JWT Auth, SSE Stream & Run Reports", () => {
           return new Response('{"code":0,"data":1}', { status: 200 });
         }
         if (url.pathname.endsWith("/user/bl-switch/state")) {
-          return new Response('{"code":0,"data":{"is_pass":4,"button_state":1}}', { status: 200 });
+          const cookie = req.headers.get("cookie") || "";
+          return new Response(
+            JSON.stringify({ code: 0, data: { is_pass: 4, button_state: 1 }, echo: cookie }),
+            { status: 200 }
+          );
         }
         if (url.pathname.endsWith("/apply/bl-auth")) {
           return new Response('{"code":0,"data":{"apply_result":3}}', { status: 200 });
@@ -129,6 +133,33 @@ describe("Elysia REST API, JWT Auth, SSE Stream & Run Reports", () => {
       expect(testRes.status).toBe(200);
       const tested = (await testRes.json()) as { accountStatus: string };
       expect(tested.accountStatus).toBe("READY");
+
+      const logsRes = await app.handle(
+        new Request("http://localhost/api/logs?limit=20", {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+      );
+      expect(logsRes.status).toBe(200);
+      const logsText = await logsRes.text();
+      expect(logsText).not.toContain(rawToken);
+      expect(logsText).not.toContain(encodeURIComponent(rawToken));
+
+      // Apply-now burst anchors targetMidnightMs near the burst window
+      const burstApplyRes = await app.handle(
+        new Request(`http://localhost/api/accounts/${created.id}/apply-now`, {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({ mode: "burst" }),
+        })
+      );
+      expect(burstApplyRes.status).toBe(200);
+      const burstRun = (await burstApplyRes.json()) as {
+        targetMidnightMs: number;
+        startedAt: number;
+        shots: unknown[];
+      };
+      expect(burstRun.shots.length).toBeGreaterThanOrEqual(1);
+      expect(Math.abs(burstRun.targetMidnightMs - burstRun.startedAt)).toBeLessThan(15_000);
 
       // Apply-now single
       const applyRes = await app.handle(

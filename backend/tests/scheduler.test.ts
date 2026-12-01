@@ -76,6 +76,7 @@ describe("Precision Scheduler, Zero-I/O Burst Runner & Diagnostics", () => {
       expect(applyHits).toBe(3);
       expect(run.finalVerdict).toBe("SUCCESS");
       expect(accountRepo.getById(acc.id)?.accountStatus).toBe("APPROVED");
+      expect(accountRepo.getById(acc.id)?.deadlineFormat).toBe("2026-12-10 00:00");
       expect(runRepo.getById(run.id)?.shots.length).toBe(3);
     } finally {
       server.stop(true);

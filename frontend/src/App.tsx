@@ -15,6 +15,10 @@ import type {
   SystemTelemetry,
 } from "./lib/types";
 
+function upsertRun(prev: ExecutionRun[], run: ExecutionRun): ExecutionRun[] {
+  return [run, ...prev.filter((r) => r.id !== run.id)].slice(0, 30);
+}
+
 export function App() {
   const { token, checking, login, logout } = useAuth();
   const [telemetry, setTelemetry] = useState<SystemTelemetry | null>(null);
@@ -52,7 +56,7 @@ export function App() {
   }, [token, refreshAll]);
 
   const handleSseLog = useCallback((log: ExecutionLog) => {
-    setLogs((prev) => [log, ...prev].slice(0, 150));
+    setLogs((prev) => (prev.some((l) => l.id === log.id) ? prev : [log, ...prev].slice(0, 150)));
     if (
       log.action === "RUN_DONE" ||
       log.action === "DRY_RUN_DONE" ||
@@ -66,7 +70,7 @@ export function App() {
     }
   }, [token]);
 
-  const sseStatus = useSSE(token, handleSseLog);
+  const sseStatus = useSSE(token, handleSseLog, logout);
 
   if (checking) {
     return (
@@ -179,13 +183,13 @@ export function App() {
                   onDryRun={(id) =>
                     void withBusy(id, "dry-run", async () => {
                       const run = await api.testBurst(token, id);
-                      setRuns((prev) => [run, ...prev]);
+                      setRuns((prev) => upsertRun(prev, run));
                     })
                   }
                   onApplyNow={(id) =>
                     void withBusy(id, "apply", async () => {
                       const run = await api.applyNow(token, id, "single");
-                      setRuns((prev) => [run, ...prev]);
+                      setRuns((prev) => upsertRun(prev, run));
                       await refreshAll();
                     })
                   }

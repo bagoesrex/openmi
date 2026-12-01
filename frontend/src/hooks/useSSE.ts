@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { apiUrl } from "../lib/api";
 import type { ExecutionLog } from "../lib/types";
 
@@ -6,9 +6,12 @@ export type SseStatus = "connecting" | "connected" | "disconnected";
 
 export function useSSE(
   token: string | null,
-  onLog: (log: ExecutionLog) => void
+  onLog: (log: ExecutionLog) => void,
+  onUnauthorized?: () => void
 ): SseStatus {
   const [status, setStatus] = useState<SseStatus>(token ? "connecting" : "disconnected");
+  const onUnauthorizedRef = useRef(onUnauthorized);
+  onUnauthorizedRef.current = onUnauthorized;
 
   useEffect(() => {
     if (!token) {
@@ -31,6 +34,13 @@ export function useSSE(
           headers: { Authorization: `Bearer ${token}` },
           signal: controller.signal,
         });
+
+        if (res.status === 401) {
+          disposed = true;
+          setStatus("disconnected");
+          onUnauthorizedRef.current?.();
+          return;
+        }
 
         if (!res.ok || !res.body) {
           throw new Error(`SSE HTTP ${res.status}`);

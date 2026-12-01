@@ -124,6 +124,16 @@ describe("Precision Time Calibration & Latency Prober", () => {
       expect(latency.warmRttMedianMs).toBeLessThan(45);
       expect(latency.oneWayMs).toBe(Math.max(2, Math.round(latency.warmRttMedianMs / 2)));
       expect(getLatencyState().warmRttMedianMs).toBe(latency.warmRttMedianMs);
+
+      const nonPersisted = await probeLatency({
+        url: "http://127.0.0.1:1/nonexistent-unreached",
+        samples: 2,
+        timeoutMs: 100,
+        persist: false,
+      });
+      expect(nonPersisted.source).toBe("probe-failed");
+      expect(getLatencyState().source).toBe("direct-probe");
+      expect(getLatencyState().warmRttMedianMs).toBe(latency.warmRttMedianMs);
     } finally {
       server.stop(true);
     }

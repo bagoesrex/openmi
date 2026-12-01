@@ -25,24 +25,42 @@ export function createLogRoutes(options: { logRepo: LogRepo }) {
       const encoder = new TextEncoder();
       let unsubscribe: (() => void) | null = null;
       let pingTimer: ReturnType<typeof setInterval> | null = null;
+      const cleanup = () => {
+        if (pingTimer) {
+          clearInterval(pingTimer);
+          pingTimer = null;
+        }
+        if (unsubscribe) {
+          unsubscribe();
+          unsubscribe = null;
+        }
+      };
 
       const stream = new ReadableStream({
         start(controller) {
-          controller.enqueue(encoder.encode(": connected\n\n"));
+          try {
+            controller.enqueue(encoder.encode(": connected\n\n"));
+          } catch {
+            cleanup();
+            return;
+          }
           unsubscribe = logBroadcaster.subscribe((log) => {
-            controller.enqueue(encoder.encode(`data: ${JSON.stringify(log)}\n\n`));
+            try {
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify(log)}\n\n`));
+            } catch {
+              cleanup();
+            }
           });
           pingTimer = setInterval(() => {
             try {
               controller.enqueue(encoder.encode(": ping\n\n"));
             } catch {
-              // stream closed
+              cleanup();
             }
           }, 15_000);
         },
         cancel() {
-          if (pingTimer) clearInterval(pingTimer);
-          unsubscribe?.();
+          cleanup();
         },
       });
 
