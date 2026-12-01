@@ -19,60 +19,54 @@ export interface QrPollResult {
   error?: string;
 }
 
-const IGNORED_COOKIE_ATTRS = new Set([
-  "path",
-  "domain",
-  "expires",
-  "max-age",
-  "samesite",
-  "secure",
-  "httponly",
-  "priority",
-  "version",
-]);
+const XIAOMI_DOMAIN = /(^|\.)(xiaomi\.com|mi\.com)$/;
+
+function xiaomiUrl(input: string, base?: string): URL {
+  const url = new URL(input, base);
+  if (url.protocol !== "https:" || url.port || url.username || url.password ||
+      !XIAOMI_DOMAIN.test(url.hostname)) {
+    throw new Error("Unexpected Xiaomi authentication destination");
+  }
+  return url;
+}
 
 export class SimpleCookieJar {
-  private cookies = new Map<string, string>();
+  private cookies = new Map<string, { cookie: Bun.Cookie; host: string; path: string; expires: number }>();
 
-  public setCookies(setCookieHeaders: string[]): void {
-    for (const header of setCookieHeaders) {
-      if (!header) continue;
-      // Match all key=value pairs, filtering out known Set-Cookie directives
-      const matches = header.matchAll(/([a-zA-Z0-9_\-\.]+)=([^;,\r\n]+)/g);
-      for (const match of matches) {
-        const key = match[1].trim();
-        const value = match[2].trim();
-        if (!IGNORED_COOKIE_ATTRS.has(key.toLowerCase()) && value) {
-          this.cookies.set(key, value);
-        }
-      }
+  public setCookies(headers: string[], source: string): void {
+    const url = xiaomiUrl(source);
+    for (const header of headers) {
+      const cookie = Bun.Cookie.parse(header);
+      const host = cookie.domain?.toLowerCase().replace(/^\./, "") || url.hostname;
+      if (host !== url.hostname && !(url.hostname.endsWith(`.${host}`) && XIAOMI_DOMAIN.test(host))) continue;
+      const defaultPath = url.pathname.slice(0, url.pathname.lastIndexOf("/")) || "/";
+      const path = /;\s*path=\//i.test(header) ? cookie.path! : defaultPath;
+      const key = JSON.stringify([host, path, cookie.name]);
+      const expires = cookie.maxAge != null ? Date.now() + cookie.maxAge * 1000 : cookie.expires?.getTime() ?? Infinity;
+      if (!cookie.value || expires <= Date.now()) this.cookies.delete(key);
+      else this.cookies.set(key, { cookie, host, path, expires });
     }
   }
 
-  public getCookieHeader(): string {
-    return Array.from(this.cookies.entries())
-      .map(([k, v]) => `${k}=${v}`)
-      .join("; ");
+  private matching(destination: string) {
+    const url = xiaomiUrl(destination);
+    return [...this.cookies.values()].filter(({ cookie, host, path, expires }) =>
+      expires > Date.now() && (url.hostname === host || (cookie.domain && url.hostname.endsWith(`.${host}`))) &&
+      (url.pathname === path || url.pathname.startsWith(path.endsWith("/") ? path : path + "/"))
+    ).sort((a, b) => b.path.length - a.path.length);
   }
 
-  public get(name: string): string | undefined {
-    return this.cookies.get(name);
+  public getCookieHeader(destination: string): string {
+    return this.matching(destination).map(({ cookie }) => `${cookie.name}=${cookie.value}`).join("; ");
   }
 
-  public toJSON(): Record<string, string> {
-    return Object.fromEntries(this.cookies);
+  public get(name: string, destination: string): string | undefined {
+    return this.matching(destination).find(({ cookie }) => cookie.name === name)?.cookie.value;
   }
 }
 
 export function extractSetCookies(res: Response): string[] {
-  if (typeof res.headers.getSetCookie === "function") {
-    const list = res.headers.getSetCookie();
-    if (Array.isArray(list) && list.length > 0) {
-      return list;
-    }
-  }
-  const raw = res.headers.get("set-cookie");
-  return raw ? [raw] : [];
+  return res.headers.getSetCookie();
 }
 
 export interface InternalSession extends QrSession {
@@ -110,6 +104,8 @@ export class QrAuthService {
   public async createSession(): Promise<QrSession> {
     const cookieJar = new SimpleCookieJar();
     const res = await fetch(SSO_LONGPOLLING_URL, {
+      redirect: "error",
+      signal: AbortSignal.timeout(15_000),
       headers: {
         "User-Agent": DEFAULT_UA,
         "Accept": "application/json;charset=UTF-8",
@@ -120,28 +116,28 @@ export class QrAuthService {
       throw new Error(`Failed to initialize Xiaomi QR session: HTTP ${res.status}`);
     }
 
-    cookieJar.setCookies(extractSetCookies(res));
+    cookieJar.setCookies(extractSetCookies(res), SSO_LONGPOLLING_URL);
 
     const text = await res.text();
     const cleanText = text.startsWith("&&&START&&&") ? text.slice(11) : text;
     let data: any;
     try {
       data = JSON.parse(cleanText);
-    } catch (err: any) {
-      throw new Error(`Invalid QR session payload received from Xiaomi: ${err.message}`);
+    } catch {
+      throw new Error("Invalid QR session JSON received from Xiaomi");
     }
 
-    if (!data.qr || !data.lp) {
-      throw new Error(`Invalid QR session payload received from Xiaomi: ${cleanText}`);
+    if (!data?.qr || !data.lp) {
+      throw new Error("Missing QR image or polling URL in Xiaomi response");
     }
 
     const sessionId = randomUUID();
     const session: InternalSession = {
       sessionId,
-      qrUrl: data.qr,
+      qrUrl: xiaomiUrl(data.qr).href,
       loginUrl: data.loginUrl || "",
-      lpUrl: data.lp,
-      timeout: typeof data.timeout === "number" ? data.timeout : 300,
+      lpUrl: xiaomiUrl(data.lp).href,
+      timeout: Number.isFinite(data.timeout) && data.timeout > 0 ? Math.min(data.timeout, 600) : 300,
       createdAt: Date.now(),
       status: "WAITING",
       abortController: new AbortController(),
@@ -149,7 +145,11 @@ export class QrAuthService {
     };
 
     this.sessions.set(sessionId, session);
-    this.startBackgroundPolling(session);
+    const expiration = setTimeout(() => {
+      session.status = "EXPIRED";
+      session.abortController.abort();
+    }, session.timeout * 1000);
+    void this.startBackgroundPolling(session).finally(() => clearTimeout(expiration));
 
     return {
       sessionId: session.sessionId,
@@ -202,8 +202,9 @@ export class QrAuthService {
         Date.now() - startTime < maxDuration
       ) {
         try {
-          const cookieHeader = session.cookieJar.getCookieHeader();
+          const cookieHeader = session.cookieJar.getCookieHeader(session.lpUrl);
           const res = await fetch(session.lpUrl, {
+            redirect: "error",
             headers: {
               "User-Agent": DEFAULT_UA,
               "Accept": "application/json;charset=UTF-8",
@@ -217,7 +218,7 @@ export class QrAuthService {
             continue;
           }
 
-          session.cookieJar.setCookies(extractSetCookies(res));
+          session.cookieJar.setCookies(extractSetCookies(res), session.lpUrl);
 
           const text = await res.text();
           const cleanText = text.startsWith("&&&START&&&") ? text.slice(11) : text;
@@ -225,10 +226,13 @@ export class QrAuthService {
           try {
             data = JSON.parse(cleanText);
           } catch {
-            continue;
+            session.status = "ERROR";
+            session.error = "Invalid polling response from Xiaomi";
+            return;
           }
 
-          const code = data.code;
+          if (session.abortController.signal.aborted) return;
+          const code = data?.code;
           if (code === 0) {
             // Approved by user on phone
             session.status = "SCANNED";
@@ -240,7 +244,12 @@ export class QrAuthService {
           } else if (code === 70016) {
             // Still waiting for scan
             session.status = "WAITING";
+          } else {
+            session.status = "ERROR";
+            session.error = "Xiaomi declined the QR polling request";
+            return;
           }
+          await Bun.sleep(1000);
         } catch (err: any) {
           if (session.abortController.signal.aborted) return;
           // Timeout or connection reset is normal in HTTP long polling
@@ -261,14 +270,6 @@ export class QrAuthService {
 
   public async finalizeAuth(session: InternalSession, authData: any): Promise<void> {
     try {
-      console.log("[QR-Auth] Handshake approved. Starting finalizeAuth with data:", {
-        code: authData?.code,
-        userId: authData?.userId,
-        location: authData?.location,
-        hasNonce: !!authData?.nonce,
-        hasSsecurity: !!authData?.ssecurity,
-      });
-
       let nonce = authData?.nonce;
       let ssecurity = authData?.ssecurity;
       let location = authData?.location;
@@ -278,14 +279,16 @@ export class QrAuthService {
       if (!location || !nonce || !ssecurity) {
         console.log("[QR-Auth] Missing location/nonce/ssecurity in authData. Querying serviceLogin fallback...");
         const serviceLoginUrl = `${SERVICELOGIN_URL}?sid=${SID}&_json=true`;
-        const cookieHeader = session.cookieJar.getCookieHeader();
+        const cookieHeader = session.cookieJar.getCookieHeader(serviceLoginUrl);
         const slRes = await fetch(serviceLoginUrl, {
+          signal: session.abortController.signal,
+          redirect: "error",
           headers: {
             "User-Agent": DEFAULT_UA,
             ...(cookieHeader ? { Cookie: cookieHeader } : {}),
           },
         });
-        session.cookieJar.setCookies(extractSetCookies(slRes));
+        session.cookieJar.setCookies(extractSetCookies(slRes), serviceLoginUrl);
         const slText = await slRes.text();
         const cleanSlText = slText.startsWith("&&&START&&&") ? slText.slice(11) : slText;
         try {
@@ -294,12 +297,6 @@ export class QrAuthService {
           ssecurity = slJson.ssecurity || ssecurity;
           location = slJson.location || location;
           if (slJson.userId) userId = String(slJson.userId);
-          console.log("[QR-Auth] serviceLogin response:", {
-            code: slJson.code,
-            location: slJson.location,
-            hasNonce: !!slJson.nonce,
-            hasSsecurity: !!slJson.ssecurity,
-          });
         } catch {
           // ignore parsing error, proceed to check below
         }
@@ -320,16 +317,13 @@ export class QrAuthService {
       const maxRedirects = 10;
       let redirectsCount = 0;
       let lastStatus = 0;
-      let lastBody = "";
 
       let extractedToken: string | undefined;
       let extractedUserId: string | undefined = userId;
 
       while (redirectsCount < maxRedirects) {
         redirectsCount++;
-        const cookieHeader = session.cookieJar.getCookieHeader();
-        console.log(`[QR-Auth] Hop ${redirectsCount}: GET ${currentUrl}`);
-        if (cookieHeader) console.log(`[QR-Auth] -> Sending Cookies: ${cookieHeader}`);
+        const cookieHeader = session.cookieJar.getCookieHeader(currentUrl);
 
         const res = await fetch(currentUrl, {
           headers: {
@@ -337,57 +331,44 @@ export class QrAuthService {
             ...(cookieHeader ? { Cookie: cookieHeader } : {}),
           },
           redirect: "manual",
+          signal: session.abortController.signal,
         });
 
         lastStatus = res.status;
         const setCookies = extractSetCookies(res);
         if (setCookies.length > 0) {
-          session.cookieJar.setCookies(setCookies);
-          console.log(`[QR-Auth] Hop ${redirectsCount} Set-Cookie:`, setCookies);
+          session.cookieJar.setCookies(setCookies, currentUrl);
         }
 
         console.log(`[QR-Auth] Hop ${redirectsCount} status: ${res.status}`);
 
         // Check if token was set in cookies
         extractedToken =
-          session.cookieJar.get("new_bbs_serviceToken") ||
-          session.cookieJar.get("serviceToken") ||
-          session.cookieJar.get("bbs_serviceToken");
+          session.cookieJar.get("new_bbs_serviceToken", currentUrl) ||
+          session.cookieJar.get("serviceToken", currentUrl) ||
+          session.cookieJar.get("bbs_serviceToken", currentUrl) || extractedToken;
 
         extractedUserId =
-          session.cookieJar.get("cUserId") ||
-          session.cookieJar.get("userId") ||
+          session.cookieJar.get("cUserId", currentUrl) ||
+          session.cookieJar.get("userId", currentUrl) ||
           extractedUserId;
 
         // Follow 3xx redirects
         if (res.status >= 300 && res.status < 400) {
           const loc = res.headers.get("location");
-          console.log(`[QR-Auth] Hop ${redirectsCount} Location header: ${loc}`);
           if (!loc) break;
 
           // Check if token was passed as a query param in redirect URL
-          try {
-            const u = new URL(loc, currentUrl);
-            const qToken =
-              u.searchParams.get("new_bbs_serviceToken") ||
-              u.searchParams.get("serviceToken") ||
-              u.searchParams.get("token");
-            if (qToken && !extractedToken) {
-              extractedToken = qToken;
-            }
-            const qUser = u.searchParams.get("cUserId") || u.searchParams.get("userId");
-            if (qUser && !extractedUserId) {
-              extractedUserId = qUser;
-            }
-          } catch {}
-
-          currentUrl = new URL(loc, currentUrl).toString();
+          const next = xiaomiUrl(loc, currentUrl);
+          extractedToken ||= next.searchParams.get("new_bbs_serviceToken") ||
+            next.searchParams.get("serviceToken") || next.searchParams.get("token") || undefined;
+          extractedUserId ||= next.searchParams.get("cUserId") || next.searchParams.get("userId") || undefined;
+          currentUrl = next.href;
           continue;
         }
 
         // Final non-redirect response: inspect body
-        lastBody = await res.text().catch(() => "");
-        console.log(`[QR-Auth] Final body preview: ${lastBody.slice(0, 300)}`);
+        const lastBody = await res.text().catch(() => "");
 
         // Check if token is in body JSON
         try {
@@ -409,20 +390,9 @@ export class QrAuthService {
         break;
       }
 
-      // Final check of cookies
-      if (!extractedToken) {
-        extractedToken =
-          session.cookieJar.get("new_bbs_serviceToken") ||
-          session.cookieJar.get("serviceToken") ||
-          session.cookieJar.get("bbs_serviceToken");
-      }
-
-      if (!extractedToken) {
-        const captured = session.cookieJar.toJSON();
-        const cookieNames = Object.keys(captured);
-        const errDetails = `Failed to extract serviceToken (hops: ${redirectsCount}, status: ${lastStatus}, cookies: [${cookieNames.join(
-          ", "
-        )}], body: ${lastBody.slice(0, 100) || "empty"})`;
+      if (session.abortController.signal.aborted) return;
+      if (!extractedToken || !extractedUserId || lastStatus < 200 || lastStatus >= 300) {
+        const errDetails = `Incomplete QR authorization (hops: ${redirectsCount}, status: ${lastStatus})`;
         console.error(`[QR-Auth] Error: ${errDetails}`);
         session.status = "ERROR";
         session.error = errDetails;
@@ -433,14 +403,14 @@ export class QrAuthService {
           action: "QR_AUTH_ERROR",
           resultCode: lastStatus || 500,
           message: errDetails,
-          rawPayload: JSON.stringify({ lastUrl: currentUrl, cookies: cookieNames }),
+          rawPayload: JSON.stringify({ hops: redirectsCount, httpStatus: lastStatus }),
           errorDetails: errDetails,
         });
         return;
       }
 
       session.serviceToken = extractedToken;
-      session.cUserId = extractedUserId || "";
+      session.cUserId = extractedUserId;
       session.status = "SUCCESS";
       console.log(`[QR-Auth] SUCCESS! Extracted token for cUserId: ${session.cUserId}`);
 
@@ -454,7 +424,8 @@ export class QrAuthService {
         errorDetails: null,
       });
     } catch (err: any) {
-      const errMsg = `Failed to exchange authorization token: ${err.message}`;
+      if (session.abortController.signal.aborted) return;
+      const errMsg = "Failed to exchange Xiaomi QR authorization";
       console.error(`[QR-Auth] Exception: ${errMsg}`);
       session.status = "ERROR";
       session.error = errMsg;
@@ -466,7 +437,7 @@ export class QrAuthService {
         resultCode: 500,
         message: errMsg,
         rawPayload: null,
-        errorDetails: err.stack || errMsg,
+        errorDetails: errMsg,
       });
     }
   }

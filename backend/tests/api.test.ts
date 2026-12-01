@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeAll } from "bun:test";
+import { describe, expect, it, beforeAll, spyOn } from "bun:test";
 import { createApp } from "../src/app";
 import { initDb } from "../src/db/client";
 
@@ -123,34 +123,63 @@ describe("Elysia REST API", () => {
     const emptyLogs = await logsAfterClear.json();
     expect(emptyLogs.length).toBe(0);
 
-    // QR Session endpoints
-    const qrSessionRes = await app.handle(
-      new Request("http://localhost/api/accounts/qr/session", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${json.token}` },
-      })
-    );
-    expect(qrSessionRes.status).toBe(200);
-    const qrData = await qrSessionRes.json();
-    expect(qrData.sessionId).toBeDefined();
-    expect(qrData.qrUrl).toContain("account.xiaomi.com");
+  });
 
-    // QR Status check
-    const qrStatusRes = await app.handle(
-      new Request(`http://localhost/api/accounts/qr/session/${qrData.sessionId}/status`, {
-        headers: { Authorization: `Bearer ${json.token}` },
-      })
-    );
-    expect(qrStatusRes.status).toBe(200);
-    const qrStatus = await qrStatusRes.json();
-    expect(qrStatus.status).toBe("WAITING");
+  it("creates, polls and cancels a QR session without external services", async () => {
+    const login = await app.handle(new Request("http://localhost/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: masterPassword }),
+    }));
+    const json = await login.json();
+    const upstream = spyOn(globalThis, "fetch").mockImplementation((async (input, init) => {
+      if (String(input).includes("/longPolling/loginUrl?")) {
+        return Response.json({ qr: "https://account.xiaomi.com/qr", lp: "https://account.xiaomi.com/lp/" });
+      }
+      if (String(input) !== "https://account.xiaomi.com/lp/" || !init?.signal) throw new Error("Unexpected QR request");
+      return new Promise<Response>((_, reject) =>
+        init.signal!.addEventListener("abort", () => reject(init.signal!.reason), { once: true })
+      );
+    }) as typeof fetch);
+    try {
+      // QR Session endpoints
+      const qrSessionRes = await app.handle(
+        new Request("http://localhost/api/accounts/qr/session", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${json.token}` },
+        })
+      );
+      expect(qrSessionRes.status).toBe(200);
+      const qrData = await qrSessionRes.json();
+      expect(qrData.sessionId).toBeDefined();
+      expect(qrData.qrUrl).toContain("account.xiaomi.com");
 
-    // QR Status check for invalid session
-    const qrInvalidRes = await app.handle(
-      new Request("http://localhost/api/accounts/qr/session/unknown-session-id/status", {
+      // QR Status check
+      const qrStatusRes = await app.handle(
+        new Request(`http://localhost/api/accounts/qr/session/${qrData.sessionId}/status`, {
+          headers: { Authorization: `Bearer ${json.token}` },
+        })
+      );
+      expect(qrStatusRes.status).toBe(200);
+      const qrStatus = await qrStatusRes.json();
+      expect(qrStatus.status).toBe("WAITING");
+
+      // QR Status check for invalid session
+      const qrInvalidRes = await app.handle(
+        new Request("http://localhost/api/accounts/qr/session/unknown-session-id/status", {
+          headers: { Authorization: `Bearer ${json.token}` },
+        })
+      );
+      expect(qrInvalidRes.status).toBe(404);
+      const cancelled = await app.handle(new Request(`http://localhost/api/accounts/qr/session/${qrData.sessionId}`, {
+        method: "DELETE", headers: { Authorization: `Bearer ${json.token}` },
+      }));
+      expect(cancelled.status).toBe(200);
+      expect((await app.handle(new Request(`http://localhost/api/accounts/qr/session/${qrData.sessionId}/status`, {
         headers: { Authorization: `Bearer ${json.token}` },
-      })
-    );
-    expect(qrInvalidRes.status).toBe(404);
+      }))).status).toBe(404);
+    } finally {
+      upstream.mockRestore();
+    }
   });
 });

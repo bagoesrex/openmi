@@ -1,8 +1,8 @@
-import { describe, expect, it } from "bun:test";
-import { QrAuthService, SimpleCookieJar, extractSetCookies } from "../src/services/xiaomi/qr-auth";
+import { describe, expect, it, spyOn } from "bun:test";
+import { QrAuthService, SimpleCookieJar, extractSetCookies, type InternalSession } from "../src/services/xiaomi/qr-auth";
 
 describe("QrAuthService", () => {
-  it("creates a valid QR session with Xiaomi URLs and parses response correctly", async () => {
+  it.skipIf(process.env.OPENMI_LIVE_QR !== "1")("creates a valid QR session with Xiaomi URLs and parses response correctly", async () => {
     const service = new QrAuthService();
     const session = await service.createSession();
 
@@ -16,13 +16,43 @@ describe("QrAuthService", () => {
     expect(initialStatus).toBeDefined();
     expect(initialStatus?.status).toBe("WAITING");
 
-    service.cancelSession(session.sessionId);
+    try {
+      const image = await fetch(session.qrUrl, { signal: AbortSignal.timeout(10000) });
+      expect(image.ok).toBe(true);
+      expect(image.headers.get("content-type")).toMatch(/^image\//);
+      expect((await image.arrayBuffer()).byteLength).toBeGreaterThan(0);
+    } finally {
+      service.cancelSession(session.sessionId);
+    }
   });
 
   it("handles invalid or non-existent session ids gracefully", () => {
     const service = new QrAuthService();
     const status = service.getSessionStatus("non-existent-session-id");
     expect(status).toBeNull();
+  });
+
+  it("expires a stalled long poll even when the dashboard disconnects", async () => {
+    const service = new QrAuthService();
+    let aborted = false;
+    const upstream = spyOn(globalThis, "fetch").mockImplementation((async (input, init) => {
+      if (String(input).includes("/longPolling/loginUrl?")) {
+        return Response.json({ qr: "https://account.xiaomi.com/qr", lp: "https://account.xiaomi.com/lp/", timeout: 0.02 });
+      }
+      return new Promise<Response>((_, reject) => init!.signal!.addEventListener("abort", () => {
+        aborted = true;
+        reject(init!.signal!.reason);
+      }));
+    }) as typeof fetch);
+    try {
+      const session = await service.createSession();
+      await Bun.sleep(60);
+      expect(aborted).toBe(true);
+      expect(service.getSessionStatus(session.sessionId)?.status).toBe("EXPIRED");
+      service.cancelSession(session.sessionId);
+    } finally {
+      upstream.mockRestore();
+    }
   });
 
   it("calculates correct clientSign signature from nonce and ssecurity", () => {
@@ -40,22 +70,28 @@ describe("QrAuthService", () => {
   });
 
   it("SimpleCookieJar parses and accumulates cookies properly", () => {
+    const source = "https://account.xiaomi.com/pass/login";
     const jar = new SimpleCookieJar();
     jar.setCookies([
       "deviceId=dev123; Path=/; Domain=.xiaomi.com",
       "passToken=base64==token; Path=/",
       "uLocale=en_US",
-    ]);
+    ], source);
 
-    expect(jar.get("deviceId")).toBe("dev123");
-    expect(jar.get("passToken")).toBe("base64==token");
-    expect(jar.get("uLocale")).toBe("en_US");
-    expect(jar.getCookieHeader()).toContain("deviceId=dev123");
-    expect(jar.getCookieHeader()).toContain("passToken=base64==token");
+    expect(jar.get("deviceId", source)).toBe("dev123");
+    expect(jar.get("passToken", source)).toBe("base64==token");
+    expect(jar.get("uLocale", source)).toBe("en_US");
+    expect(jar.getCookieHeader(source)).toContain("deviceId=dev123");
+    expect(jar.getCookieHeader(source)).toContain("passToken=base64==token");
 
     // Overwrite existing cookie
-    jar.setCookies(["passToken=updatedToken; Path=/"]);
-    expect(jar.get("passToken")).toBe("updatedToken");
+    jar.setCookies(["passToken=updatedToken; Path=/"], source);
+    expect(jar.get("passToken", source)).toBe("updatedToken");
+    expect(jar.getCookieHeader("https://sgp-api.buy.mi.com/")).toBe("");
+    expect(jar.getCookieHeader("https://other.xiaomi.com/")).toBe("deviceId=dev123");
+    expect(jar.get("uLocale", "https://account.xiaomi.com/outside")).toBeUndefined();
+    jar.setCookies(["passToken=unused; Max-Age=0; Path=/"], source);
+    expect(jar.get("passToken", source)).toBeUndefined();
   });
 
   it("extractSetCookies retrieves cookies from Response", () => {
@@ -72,7 +108,7 @@ describe("QrAuthService", () => {
 
   it("finalizeAuth follows redirect chain and extracts tokens into session", async () => {
     const service = new QrAuthService();
-    const session = {
+    const session: InternalSession = {
       sessionId: "test-session-1",
       qrUrl: "https://account.xiaomi.com/qr",
       loginUrl: "",
@@ -96,6 +132,7 @@ describe("QrAuthService", () => {
           return new Response(null, { status: 302, headers });
         }
         if (urlStr.includes("login-back")) {
+          expect(new Headers(init?.headers).has("Cookie")).toBe(false);
           // Hop 2: sgp-api sets new_bbs_serviceToken and cUserId
           const headers = new Headers();
           headers.append("Set-Cookie", "new_bbs_serviceToken=valid_bbs_token_999; Path=/; Domain=.buy.mi.com");
@@ -105,7 +142,7 @@ describe("QrAuthService", () => {
             headers,
           });
         }
-        return originalFetch(url, init);
+        throw new Error("Unexpected request in QR fixture");
       }) as any;
 
       await service.finalizeAuth(session, {
@@ -118,8 +155,8 @@ describe("QrAuthService", () => {
       expect(session.status).toBe("SUCCESS");
       expect(session.serviceToken).toBe("valid_bbs_token_999");
       expect(session.cUserId).toBe("88776655");
-      expect(session.cookieJar.get("passToken")).toBe("secret_pass_token_xyz");
-      expect(session.cookieJar.get("new_bbs_serviceToken")).toBe("valid_bbs_token_999");
+      expect(session.cookieJar.get("passToken", "https://account.xiaomi.com/")).toBe("secret_pass_token_xyz");
+      expect(session.cookieJar.get("new_bbs_serviceToken", "https://sgp-api.buy.mi.com/")).toBe("valid_bbs_token_999");
     } finally {
       globalThis.fetch = originalFetch;
     }
@@ -127,7 +164,7 @@ describe("QrAuthService", () => {
 
   it("finalizeAuth falls back to serviceLogin if tokens are absent in longpoll payload", async () => {
     const service = new QrAuthService();
-    const session = {
+    const session: InternalSession = {
       sessionId: "test-session-2",
       qrUrl: "https://account.xiaomi.com/qr",
       loginUrl: "",
@@ -160,7 +197,7 @@ describe("QrAuthService", () => {
           headers.append("Set-Cookie", "serviceToken=fallback_token_888; Path=/");
           return new Response(JSON.stringify({ code: 0 }), { status: 200, headers });
         }
-        return originalFetch(url, init);
+        throw new Error("Unexpected request in QR fixture");
       }) as any;
 
       // Pass authData without location/nonce/ssecurity
