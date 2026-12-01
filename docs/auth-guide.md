@@ -1,114 +1,42 @@
-# Panduan Ekstraksi Kredensial Xiaomi (Cookie Auth)
+# OpenMi v2 — Panduan Autentikasi Akun Xiaomi (Global)
 
-Dokumen ini menjelaskan cara mendapatkan kredensial otorisasi sesi Xiaomi (`cUserId` dan `serviceToken`) untuk didaftarkan ke dalam dashboard OpenMi.
-
----
-
-## 1. Mengapa Perlu Input Cookie Manual?
-
-Endpoint login akun Xiaomi (`account.xiaomi.com`) menerapkan perlindungan anti-fraud tingkat lanjut:
-* **Interactive Captcha** (Geetest sliding puzzle / icon matching).
-* **One-Time Password (OTP)** via SMS ke nomor ponsel terdaftar.
-
-Menjalankan proses login otomatis (scraping tanpa kepala) langsung dari IP server VPS sangat berisiko memicu pemblokiran IP, penolakan permintaan, atau pembekuan akun oleh sistem keamanan Xiaomi.
-
-Dengan menggunakan session cookie dari sesi resmi yang sudah terotentikasi:
-* Aman dari deteksi anti-fraud.
-* Hanya perlu diekstrak dan diinput **satu kali** saat pendaftaran akun di dashboard.
-* Disimpan secara aman di database lokal VPS (`openmi.sqlite`) dan akan terus digunakan otomatis oleh scheduler setiap pukul 23:00 WIB hingga masa berlaku sesi habis.
+OpenMi v2 mendukung dua alur otentikasi resmi untuk endpoint Global (`sgp-api.buy.mi.com/bbs/api/global`): **QR SSO (utama)** dan **Manual Token**. Tidak diperlukan skrip capture browser lokal.
 
 ---
 
-## 2. Kredensial yang Dibutuhkan
+## 1. Metode Utama: Headless QR SSO di Dashboard
 
-Pada form **Add Account** di dashboard OpenMi, terdapat dua parameter utama:
+1. Klik **+ Add Account** (atau **Edit / Refresh QR** pada kartu akun) di dashboard.
+2. Pada tab **QR Login**, OpenMi v2 memanggil:
+   `GET https://account.xiaomi.com/longPolling/loginUrl?sid=18n_bbs_global&_json=false&callback=https%3A%2F%2Fsgp-api.buy.mi.com%2Fbbs%2Fapi%2Fglobal%2Fuser%2Flogin-back`
+3. Pindai QR code menggunakan **Setelan -> Akun Xiaomi -> Pemindai QR** atau kamera/scanner bawaan di HP Xiaomi Anda, lalu ketuk **Setujui / Authorize**.
+4. Backend OpenMi v2 mengelola `SimpleCookieJar` terisolasi per sesi, memantau long-polling (`70016` -> `87001` -> `0`), menghitung `clientSign = encodeURIComponent(sha1("nonce=...&ssecurity").base64)`, mengikuti redirect hanya ke domain HTTPS `xiaomi.com` / `mi.com`, dan mengekstrak `new_bbs_serviceToken` + `cUserId`.
+5. Setelah status `SUCCESS`, pilih *Timing Mode* (rekomendasi VPS: `adaptive`) lalu simpan atau refresh token akun.
 
-| Parameter | Contoh Nilai | Keterangan & Karakteristik |
+---
+
+## 2. Metode Alternatif: Manual Token
+
+Gunakan tab **Manual Token** jika Anda sudah memiliki cookie dari DevTools atau HTTP sniffer (seperti Reqable):
+
+| Field | Wajib | Keterangan |
 |---|---|---|
-| `cUserId` | `9DYH5LTHd5K6lwpI6a8n-kf0AiE` | ID unik akun terproteksi (hash) dari cookie Xiaomi. Sistem juga menerima ID numerik murni (`6793992260`). |
-| `serviceToken` | `gY+CvEcFpgvEuQ4Hm...` (180+ karakter) | Token otorisasi layanan Xiaomi Community. |
+| `label` | Ya | Nama pengenal akun di dashboard |
+| `serviceToken` | Ya | Nilai cookie `new_bbs_serviceToken` (atau `serviceToken` dari `sgp-api.buy.mi.com`) |
+| `cUserId` | Tidak | Opsional (`null` jika hanya menempelkan token) |
+| `proxyUrl` | Tidak | Proxy HTTP/HTTPS (`http://...` atau `https://...`); `socks5://` ditolak |
+| `timingMode` | Ya | `adaptive` (default), `legacy_asia`, atau `custom` |
 
-### Catatan Penting Arsitektur Backend OpenMi:
-* **Dual-Token Auto Delivery**: Server backend Xiaomi (`sgp-api.buy.mi.com`) memeriksa cookie `serviceToken` dan `new_bbs_serviceToken`. Sistem OpenMi secara otomatis menyertakan kedua token tersebut dengan nilai yang sama.
-* **Auto URL-Encoding**: Nilai `serviceToken` sering mengandung karakter `+` (format Base64). OpenMi memiliki mekanisme normalisasi bawaan (`normalizeServiceToken`) yang otomatis mengubah `+` menjadi `%2B` pada HTTP header agar tidak tertukar menjadi karakter spasi oleh server Xiaomi.
-
----
-
-## 3. Cara Mendapatkan Cookie
-
-### Metode 1: Scan QR Code Langsung di Dashboard (Paling Cepat & Praktis)
-
-OpenMi telah mengintegrasikan modul otentikasi QR SSO langsung di dashboard web tanpa perlu membuka peramban luar, mengunduh file, atau menyalin cookie secara manual:
-
-1. Buka dashboard OpenMi dan klik tombol **+ Add Account**.
-2. Modal akan langsung membuka tab **Scan QR Login** dan menampilkan kode QR resmi dari server Xiaomi SSO.
-3. Buka ponsel Xiaomi Anda:
-   * Masuk ke **Setelan (Settings)** -> **Akun Xiaomi (Xiaomi Account)** -> ketuk ikon pemindai QR di pojok kanan atas, ATAU
-   * Gunakan aplikasi **Pemindai / Kamera** bawaan ponsel Xiaomi.
-4. Pindai kode QR yang tampil di layar dashboard OpenMi.
-5. Pada layar HP, ketuk tombol **Setujui / Authorize**.
-6. Server backend OpenMi secara otomatis menerima konfirmasi scan, memproses rantai redirect otorisasi SSO, dan mengekstrak `cUserId` serta `serviceToken`.
-7. Form akun akan terisi secara otomatis dengan label bawaan. Pilih *Timing Mode* (misal: *Asia Burst*), lalu klik **Save Account**.
+### Normalisasi Token Otomatis
+Backend otomatis melakukan trim whitespace dan URL-encoding untuk karakter `+`, `/`, `=` pada `serviceToken` (tanpa double-encode jika sudah berbentuk `%2B` / `%2F`) serta menyertakan `versionCode=500411;versionName=5.4.11;deviceId=<40-hex-SHA1>;` di header `Cookie`.
 
 ---
 
-### Metode 2: Otomatis via Interactive Browser Capture (Script PC)
+## 3. Verifikasi & Status Akun
 
-OpenMi menyediakan skrip automasi interaktif berbasis Playwright yang memanfaatkan browser Google Chrome asli di PC Anda:
-
-1. Buka terminal di folder backend dan jalankan:
-   ```bash
-   cd backend
-   bun run capture
-   ```
-2. Jendela browser Google Chrome akan terbuka secara otomatis dengan sesi persisten (`.chrome-session/`).
-3. Silakan login ke akun Xiaomi Anda di jendela browser tersebut.
-4. Begitu Anda selesai login:
-   * Skrip secara otomatis mendeteksi sesi aktif.
-   * Skrip mengarahkan browser ke halaman bootloader unlock (`https://new.c.mi.com/global/embedded/app/bl/lock`) untuk memicu pertukaran token SSO dan penerbitan `serviceToken`.
-   * Skrip mengekstrak `cUserId` dan `serviceToken` non-kosong, lalu menyimpannya ke file `backend/captured-cookies.json`.
-   * Skrip langsung menguji kredensial tersebut ke server resmi Xiaomi dan menampilkan hasil kelayakannya (*eligible/pass*).
-5. Salin nilai `cUserId` dan `serviceToken` yang muncul di terminal ke dashboard OpenMi.
-
----
-
-### Metode 3: Melalui Developer Tools Browser PC (Manual)
-
-1. Buka browser (Chrome, Edge, atau Firefox) di PC.
-2. Login ke akun Xiaomi Anda di:  
-   `https://account.xiaomi.com`
-3. Setelah login berhasil, buka tautan permohonan bootloader unlock berikut di tab yang sama:  
-   * **Akun Global**: `https://new.c.mi.com/global/embedded/app/bl/lock`  
-   * **Akun Indonesia**: `https://new.c.mi.com/id/embedded/app/bl/lock`
-4. Buka **Developer Tools** dengan menekan tombol `F12` (atau klik kanan -> **Inspect**).
-5. Buka tab penyimpanan cookies:
-   * **Chrome / Edge**: Tab **Application** -> buka panel **Storage** -> **Cookies** -> klik domain `.mi.com` atau `sgp-api.buy.mi.com`.
-   * **Firefox**: Tab **Storage** -> **Cookies** -> domain `.mi.com`.
-6. Salin nilai cookie berikut:
-   * **`cUserId`**: Salin nilai pada kolom Value.
-   * **`serviceToken`** atau **`new_bbs_serviceToken`**: Salin string token panjang pada kolom Value.
-7. Masukkan kedua nilai tersebut ke form pendaftaran akun di dashboard OpenMi (tab **Manual Input**).
-
----
-
-### Metode 4: Melalui Aplikasi Android (Reqable / Network Sniffer)
-
-Jika Anda ingin mengekstrak cookie langsung dari aplikasi resmi **Xiaomi Community** di HP Android:
-
-1. Install [Reqable](https://reqable.com/) di PC dan pasang sertifikat CA di HP.
-2. Aktifkan penangkapan lalu lintas (proxy capture).
-3. Buka aplikasi **Xiaomi Community** di HP -> masuk ke tab **Me** -> **Unlock Bootloader**.
-4. Di Reqable PC, filter request ke host **`sgp-api.buy.mi.com`** atau **`new.c.mi.com`**.
-5. Buka request `GET /bbs/api/global/user/bl-switch/state` -> lihat tab **Request Headers**.
-6. Ambil nilai `cUserId` dan `serviceToken` dari header `Cookie: ...`.
-
----
-
-## 4. Memverifikasi Masa Aktif Cookie
-
-Setelah mendaftarkan akun di dashboard OpenMi:
-1. Klik tombol **Test Cookie** pada kartu akun yang bersangkutan.
-2. OpenMi akan menghubungi server REST API Xiaomi (`https://sgp-api.buy.mi.com/bbs/api/{region}/user/bl-switch/state`).
-3. Evaluasi hasil:
-   * **Valid (Hijau)**: Kredensial aktif, sesi valid, dan status kesiapan tombol (`button_state: 1`) terkonfirmasi. Scheduler siap mengeksekusi apply pada pukul 23:00:00 WIB.
-   * **Expired (Merah)**: Sesi login sudah kedaluwarsa atau server menolak kredensial (`code: 100004 need login`). Anda dapat memperbarui token melalui tombol **Edit** (ikon pensil).
+Klik **Test Status** pada kartu akun (`POST /api/accounts/:id/test`). Hasil dipetakan secara konsisten:
+- **`READY`**: `is_pass=4, button_state=1` — Siap ikut burst pada `00:00:00.000 GMT+8`.
+- **`APPROVED`**: `is_pass=1` — Sudah memiliki izin unlock (tenggat `deadlineFormat`).
+- **`BLOCKED`**: `is_pass=4, button_state=2` — Sedang cooldown hingga `deadlineFormat`.
+- **`TOO_NEW`**: `is_pass=4, button_state=3` — Usia akun <30 hari (otomatis di-skip saat pre-check `T-30s`).
+- **`EXPIRED`**: `code=100004` / `10004` — Sesi habis (`sessionValid = 0`), perlu refresh via QR atau token baru.

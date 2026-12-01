@@ -1,196 +1,75 @@
-# OpenMi — Xiaomi Community API Reference
+# OpenMi v2 — Xiaomi Global & Internal API Reference
 
-Dokumen ini merupakan referensi spesifikasi teknis REST API resmi Xiaomi Community yang digunakan oleh OpenMi untuk pengecekan status dan pendaftaran kuota bootloader unlock.
-
-*Basis Rekayasa Balik: Xiaomi Community v5.4.40 (Build 500440, com.mi.global.bbs)*
+Spesifikasi teknis protokol Xiaomi Community **Global-only** dan REST/SSE API internal backend OpenMi v2.
 
 ---
 
-## 1. Arsitektur Domain & Base URL
+## 1. Xiaomi Global API (`sgp-api.buy.mi.com`)
 
-Berdasarkan hasil dekompilasi aplikasi resmi Xiaomi Community (`vc/i.java` & `commonbiz/network/e.java`) dan pengujian langsung (*live test*):
+- **Base URL**: `https://sgp-api.buy.mi.com/bbs/api/global`
+- **Headers**:
+  ```http
+  User-Agent: okhttp/4.12.0
+  Accept-Encoding: gzip, deflate, br
+  Content-Type: application/json; charset=utf-8
+  Connection: keep-alive
+  Cookie: new_bbs_serviceToken=<normalizedToken>;versionCode=500411;versionName=5.4.11;deviceId=<40-hex-SHA1>;
+  ```
+- **Normalisasi Token**: `serviceToken` di-trim lalu karakter `+`, `/`, `=` di-URL-encode (`encodeURIComponent`) tanpa double-encode jika sudah mengandung `%`.
+- **Rotasi `deviceId`**: Setiap shot burst membangkitkan 40-karakter hex uppercase SHA-1 acak.
 
-| Kategori | Host URL | Peran & Perilaku |
+### Endpoint Xiaomi
+1. `GET /bl-switch/value` — Cek switch global & digunakan untuk TLS pre-warm + HTTP RTT probing.
+2. `GET /user/bl-switch/state` — Cek kelayakan akun & `resolveStatus()` pasca-burst:
+   - `code === 100004 || code === 10004` -> `EXPIRED`
+   - `is_pass === 1` -> `APPROVED` (dengan `deadline_format`)
+   - `is_pass === 4 && button_state === 1` -> `READY`
+   - `is_pass === 4 && button_state === 2` -> `BLOCKED`
+   - `is_pass === 4 && button_state === 3` -> `TOO_NEW` (<30 hari)
+3. `POST /apply/bl-auth` — Body pre-baked `{"is_retry":true}` untuk burst wave (`{"is_retry":false}` untuk single-shot manual awal).
+
+### Evaluasi Kode `apply_result` & Response Ambigu
+| Kondisi / Kode | Status / Arti | Aksi State Machine |
 |---|---|---|
-| **REST API Server (Default / Asia / ID)** | `https://sgp-api.buy.mi.com/bbs/api/{region}/` | Server backend cluster Singapura. Mengembalikan payload JSON murni. |
-| **REST API Server (Rusia)** | `https://ru-api.buy.mi.com/bbs/api/ru/` | Server backend cluster Rusia. |
-| **REST API Server (Eropa)** | `https://ams-api.buy.mi.com/bbs/api/eu/` | Server backend cluster Eropa (Amsterdam). |
-| **Web Frontend / CDN** | `https://new.c.mi.com/{region}/` | Halaman Single Page Application (HTML/JS/CSS). Bukan endpoint data JSON. |
-
-*Region yang didukung*: `global` (default), `id` (Indonesia), `ru`, `eu`.
-
----
-
-## 2. Format Header & Autentikasi Wajib
-
-Setiap panggilan ke endpoint REST API Xiaomi wajib menyertakan header berikut:
-
-```http
-User-Agent: Mozilla/5.0 (Linux; Android 14; 23117PN0CG Build/UKQ1.230804.001; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/128.0.6613.88 Mobile Safari/537.36 XiaoMi/MiuiBrowser/4.3
-Accept: application/json, text/plain, */*
-Content-Type: application/json
-Cookie: cUserId=<cUserId>; serviceToken=<token>; new_bbs_serviceToken=<token>
-```
-
-### Aturan Header Cookie:
-1. **Dual-Token**: Backend Xiaomi memeriksa keberadaan `serviceToken` dan `new_bbs_serviceToken`. Keduanya harus diisi dengan nilai token otorisasi yang sama.
-2. **URL-Encoding**: Karakter `+` pada string token wajib di-encode menjadi `%2B` agar tidak diinterpretasikan sebagai spasi oleh server.
-3. **Rotasi Device ID Dinamis**: Pada mode *Spread-Burst*, OpenMi secara dinamis menginjeksi parameter `deviceId` berupa hash SHA-1 (40 karakter huruf kapital) berbeda untuk setiap gelombang tembakan guna menghindari throttling berbasis reputasi perangkat.
+| `code === 0 && apply_result === 1` | `SUCCESS` | Abort sisa wave, panggil `checkUserState` untuk konfirmasi deadline. |
+| `code === 100003` | `PROVISIONAL_100003` | Verifikasi via `resolveStatus()`; abort hanya jika terkonfirmasi `APPROVED`. |
+| Body kosong / unparseable (HTTP 200) | `AMBIGUOUS` | Tidak crash JSON; verifikasi via `resolveStatus()`. |
+| `code === 100004 \| 10004` | `EXPIRED` | Tandai `sessionValid = 0`, abort sisa wave. |
+| `apply_result === 2 \| 4` atau `code === 100001` | `BLOCKED` | Abort sisa wave untuk akun ini. |
+| `apply_result === 3` | `QUOTA_EXHAUSTED` | **Jangan abort sisa wave!** Tembakan berikutnya di jendela burst masih bisa masuk saat `00:00:00.000 GMT+8`. |
+| `apply_result === 5 \| 7` | `TRANSIENT` | Lanjutkan sisa wave (atau 1x retry di mode single-shot). |
+| `apply_result === 6` | `RATE_LIMITED` | Abort sisa wave untuk mencegah eskalasi limit IP. |
 
 ---
 
-## 3. Daftar Endpoint Xiaomi Resmi
+## 2. OpenMi v2 Internal API (ElysiaJS)
 
-### 3.1. Cek Global Feature Switch
-Memeriksa apakah fitur permohonan bootloader unlock sedang aktif secara global oleh Xiaomi.
+Semua endpoint `/api/*` kecuali `GET /api/health` dan `POST /api/auth/login` wajib menyertakan header `Authorization: Bearer <JWT>`.
 
-* **Method**: `GET`
-* **URL**: `{base}/bl-switch/value`
-* **Contoh URL**: `https://sgp-api.buy.mi.com/bbs/api/global/bl-switch/value`
+### Health & Auth
+- `GET /api/health` — Status layanan publik (`{ status: "ok", version: 2 }`).
+- `POST /api/auth/login` — Body `{ password }`, mengembalikan `{ token }`.
+- `GET /api/auth/verify` — Verifikasi token JWT aktif.
 
-**Contoh Response Sukses:**
-```json
-{
-  "code": 0,
-  "data": 1,
-  "msg": "success",
-  "tc": "bc3d3c1709e8dc63e7b4452588b22ace",
-  "ts": 1792325318
-}
-```
+### System Telemetry
+- `GET /api/system/status` — Mengembalikan `calibratedNowMs`, `ntpOffsetMs`, `ntpSource`, `warmRttMedianMs`, `oneWayMs`, `nextTargetMs`, `armedAccountsCount`.
+- `POST /api/system/probe` — Menjalankan sinkronisasi SNTP/HTTP + RTT probe langsung ke `sgp-api.buy.mi.com`.
 
-| Field | Type | Deskripsi |
-|---|---|---|
-| `code` | Integer | `0` = Sukses |
-| `data` | Integer | `1` = Fitur aktif global, `0` = Fitur dimatikan oleh Xiaomi |
-| `ts` | Long | Unix timestamp server Xiaomi |
+### Accounts & Execution Triggers
+- `GET /api/accounts`, `POST /api/accounts`, `PUT /api/accounts/:id`, `DELETE /api/accounts/:id`
+  - `proxyUrl` hanya menerima skema `http://` atau `https://` (menolak `socks5://`).
+  - `timingMode`: `adaptive` (default) | `legacy_asia` | `custom` (array angka `[55..61]`, maks 10).
+- `POST /api/accounts/:id/test` — Memanggil `checkUserState` dan memperbarui `accountStatus`, `deadlineFormat`, `sessionValid`.
+- `POST /api/accounts/:id/test-burst` — Dry-run aman terhadap `GET /user/bl-switch/state` (interval relatif di-anchor ke `now + 500ms`) dan menyimpan laporan `DRY_RUN` ke `execution_runs`.
+- `POST /api/accounts/:id/apply-now` — Eksekusi manual (`{ mode?: "single" | "burst" }`, default `"single"` dengan `is_retry: false` + 1x retry pada `5|7`), menyimpan `MANUAL_APPLY` ke `execution_runs`.
 
----
+### Headless QR SSO
+- `POST /api/accounts/qr/session` — Membuka sesi QR SSO (`sid=18n_bbs_global`).
+- `GET /api/accounts/qr/session/:sessionId/status` — Polling status (`WAITING`, `SCANNED`, `SUCCESS`, `EXPIRED`, `ERROR`).
+- `DELETE /api/accounts/qr/session/:sessionId` — Membatalkan sesi QR aktif.
 
-### 3.2. Cek User State (Validasi Kredensial & Kelayakan)
-Memeriksa status akun, validitas sesi cookie, dan kesiapan tombol permohonan user saat ini.
-
-* **Method**: `GET`
-* **URL**: `{base}/user/bl-switch/state`
-* **Contoh URL**: `https://sgp-api.buy.mi.com/bbs/api/global/user/bl-switch/state`
-
-**Contoh Response Sukses (Akun Memenuhi Syarat):**
-```json
-{
-  "code": 0,
-  "data": {
-    "function_switch": 1,
-    "button_state": 1,
-    "is_pass": 4,
-    "deadline": 0,
-    "deadline_format": ""
-  },
-  "msg": "success",
-  "tc": "e215c231c67625469ba188357c5ca098",
-  "ts": 1792325337
-}
-```
-
-| Field | Type | Deskripsi |
-|---|---|---|
-| `code` | Integer | `0` = Sukses, `100004` = Cookie tidak valid / perlu login ulang (`need login`) |
-| `data.button_state` | Integer | `1` = Memenuhi syarat & tombol "Apply" aktif; `2` = Sedang cooldown / dilarang apply |
-| `data.function_switch` | Integer | Status switch fitur untuk akun ini (`1` = aktif) |
-| `data.is_pass` | Integer | `1` = Sudah memperoleh izin unlock; `4` = Belum unlock / siap mendaftar |
-| `data.deadline` | Long | Timestamp masa berlaku / cooldown (jika `button_state` = 2) |
-| `data.deadline_format` | String | Format tanggal readable cooldown (contoh: `"2026-11-17 23:00"`) |
-
----
-
-### 3.3. Apply Unlock Bootloader (Eksekusi Kuota)
-Endpoint utama yang dipanggil secara otomatis oleh scheduler OpenMi tepat pada pukul **23:00:00 WIB (00:00:00 GMT+8)**.
-
-* **Method**: `POST`
-* **URL**: `{base}/apply/bl-auth`
-* **Contoh URL**: `https://sgp-api.buy.mi.com/bbs/api/global/apply/bl-auth`
-* **Payload JSON**:
-  * Request pertama (T-0s): `{"is_retry": false}`
-  * Request retry (T+1s s.d. T+3s): `{"is_retry": true}`
-
-**Contoh Response:**
-```json
-{
-  "code": 0,
-  "data": {
-    "apply_result": 1,
-    "deadline": 1794931200,
-    "deadline_format": "2026-11-17 23:00"
-  },
-  "msg": "success"
-}
-```
-
----
-
-## 4. Evaluasi Kode Hasil (`applyResult`)
-
-State machine engine OpenMi memetakan seluruh 7 kode status hasil dekompilasi APK resmi:
-
-| `applyResult` | Nama Status Resmi | Interpretasi Teknis | Aksi State Machine OpenMi |
-|---|---|---|---|
-| **`1`** | **Pass / Success** | Permohonan disetujui, akun berhasil mendapatkan kuota unlock. | **Selesai**. Simpan status sukses dan kirim notifikasi. |
-| **`2`** | **Account / Device Limit** | Akun atau perangkat mencapai batas bulanan/tahunan atau dalam masa penalti. | **Selesai**. Catat tenggat waktu `deadline`. |
-| **`3`** | **Daily Quota Exhausted** | Kuota harian untuk region ini telah habis direbut pengguna lain. | **Selesai**. Standby untuk jadwal reset berikutnya. |
-| **`4`** | **Verification Cooldown** | Sedang dalam masa tunggu verifikasi reguler. | **Selesai**. Catat tenggat waktu `deadline`. |
-| **`5`** | **Transient Failure** | Terjadi kegagalan jaringan internal di sisi Xiaomi. | **Immediate Retry** dengan payload `{"is_retry": true}`. |
-| **`6`** | **Rate Limited** | Request terlalu cepat / terdeteksi spam. | **Cooldown 60 Detik**, kemudian lakukan 1x retry. |
-| **`7`** | **Server Busy** | Server Xiaomi kelebihan beban saat puncak traffic reset kuota. | **Immediate Retry** dengan payload `{"is_retry": true}`. |
-
----
-
-## 5. Alur Eksekusi Zero-Hour di OpenMi
-
-OpenMi mendukung dua strategi eksekusi:
-
-### 5.1. Single-Target Zero-Hour Execution
-```
-[T-15s] 22:59:45 WIB ──> TLS Pre-warming: Buka socket keep-alive ke sgp-api.buy.mi.com
-[T-5s]  22:59:55 WIB ──> Pre-check: GET user/bl-switch/state (validasi sesi akun)
-[T-0s]  23:00:00.000 WIB ──> Zero-Hour Apply: POST apply/bl-auth {"is_retry": false}
-                          │
-                          ├─ Code 1 ────> ✅ SUKSES (Simpan & Notifikasi)
-                          ├─ Code 3 ────> Kuota habis (Standby esok hari)
-                          ├─ Code 5/7 ──> Auto-retry {"is_retry": true} dalam 300ms
-                          ├─ Code 6 ────> Tunggu 60s, lalu retry 1x
-                          └─ Code 2/4 ──> Cooldown perangkat (Selesai)
-```
-
-### 5.2. Spread-Burst Multi-Wave Execution
-Menembakkan gelombang request paralel terkalibrasi menggunakan Device ID acak:
-* **Asia Profile**: Tembakan pada detik `[58.8, 59.1, 59.3, 59.5, 59.7]` di menit 59.
-* **Global Profile**: Tembakan pada detik `[59.0, 59.3, 59.6, 59.8]` di menit 59.
-* **Custom Profile**: Offset detik kustom yang dikonfigurasi per akun.
-
----
-
-## 6. OpenMi Internal Management API Reference (Elysia Backend)
-
-Semua endpoint internal diproteksi oleh Authorization header: `Bearer <JWT_TOKEN>` (didapat dari `POST /api/auth/login`).
-
-### Autentikasi
-* `POST /api/auth/login`: Menerima `{ "password": "<MASTER_PASSWORD>" }`. Mengembalikan `{ "token": "<JWT>" }`.
-* `GET /api/auth/verify`: Memverifikasi validitas token JWT saat ini.
-
-### Manajemen Akun & Eksekusi
-* `GET /api/accounts`: Mendapatkan daftar seluruh akun terdaftar.
-* `POST /api/accounts`: Mendaftarkan akun baru (`label`, `region`, `cUserId`, `serviceToken`, `proxyUrl`, `autoApplyEnabled`, `timingMode`, `customTimings`).
-* `GET /api/accounts/:id`: Mengambil detail spesifik satu akun.
-* `PUT /api/accounts/:id`: Memperbarui data akun.
-* `DELETE /api/accounts/:id`: Menghapus akun dari SQLite database.
-* `POST /api/accounts/:id/test`: Menguji validitas cookie akun ke server Xiaomi (`checkUserState`).
-* `POST /api/accounts/:id/test-burst`: Menjalankan simulasi dry-run gelombang timing mode akun dan mengembalikan latency per tembakan.
-
-### Autentikasi QR Code Headless (SSO Xiaomi)
-* `POST /api/accounts/qr/session`: Membuat sesi QR baru ke Xiaomi SSO, mengembalikan `{ sessionId, qrUrl, timeout }`.
-* `GET /api/accounts/qr/session/:sessionId/status`: Memeriksa status long-polling (`WAITING`, `SCANNED`, `SUCCESS`, `EXPIRED`, `ERROR`).
-* `DELETE /api/accounts/qr/session/:sessionId`: Membatalkan sesi polling QR yang sedang aktif.
-
-### Telemetri Log & Pembersihan Permanen
-* `GET /api/logs`: Mengambil riwayat log eksekusi terbaru dari SQLite (maksimal 100 entri).
-* `DELETE /api/logs`: Menghapus riwayat log secara permanen dari database SQLite dan menyiarkan pembaruan via SSE.
-* `GET /api/logs/stream?token=<JWT>`: Endpoint Server-Sent Events (SSE) untuk streaming log eksekusi secara real-time ke web dashboard.
+### Logs & Real-Condition Run Diagnostics
+- `GET /api/logs`, `DELETE /api/logs`
+- `GET /api/logs/stream` — SSE stream (`Authorization: Bearer <JWT>`, header `X-Accel-Buffering: no`, `Cache-Control: no-cache, no-transform`, keepalive `: ping\n\n` tiap 15 detik).
+- `GET /api/runs`, `DELETE /api/runs`
+- `GET /api/runs/:id/report` — Mengembalikan `{ run, markdown }` berisi laporan run ter-redact (tanpa token penuh) siap salin untuk analisis debugging.
