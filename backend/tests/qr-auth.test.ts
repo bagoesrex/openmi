@@ -30,7 +30,7 @@ describe("Xiaomi Headless QR SSO Service", () => {
     let pollStep = 0;
     const seenUrls: string[] = [];
 
-    const mockFetch = (async (input: RequestInfo | URL) => {
+    const mockFetch = (async (input: string | URL | Request) => {
       const url = typeof input === "string" ? input : input.toString();
       seenUrls.push(url);
 
@@ -95,7 +95,7 @@ describe("Xiaomi Headless QR SSO Service", () => {
   });
 
   it("blocks non-Xiaomi redirect targets and keeps concurrent sessions isolated", async () => {
-    const mockFetch = (async (input: RequestInfo | URL) => {
+    const mockFetch = (async (input: string | URL | Request) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url.startsWith("https://account.xiaomi.com/longPolling/loginUrl")) {
         return new Response(
