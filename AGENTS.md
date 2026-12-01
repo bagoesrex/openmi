@@ -1,8 +1,8 @@
-# OpenMi v2 — Agent & Engineering Guide
+# OpenMi — Agent & Engineering Guide
 
-**OpenMi v2** is a personal multi-account Xiaomi bootloader unlock quota automation daemon (`backend/`) and operational dashboard (`frontend/`), rewritten from scratch for **Global-only** execution (`https://sgp-api.buy.mi.com/bbs/api/global`) at **`00:00:00.000 GMT+8`** (`23:00:00.000 WIB` / `16:00:00.000 UTC`).
+**OpenMi** is a personal multi-account Xiaomi bootloader unlock quota automation daemon (`backend/`) and operational dashboard (`frontend/`), built for **Global-only** execution (`https://sgp-api.buy.mi.com/bbs/api/global`) at **`00:00:00.000 GMT+8`** (`23:00:00.000 WIB` / `16:00:00.000 UTC`).
 
-> `legacy/` is a read-only v1 archive. Do not modify or depend on it. `docs/miunlocktool/` is upstream reference material.
+> `legacy/` is a read-only archive. Do not modify or depend on it. `docs/miunlocktool/` is upstream reference material.
 
 ---
 

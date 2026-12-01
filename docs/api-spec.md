@@ -1,6 +1,6 @@
-# OpenMi v2 — Xiaomi Global & Internal API Reference
+# OpenMi — Xiaomi Global & Internal API Reference
 
-Spesifikasi teknis protokol Xiaomi Community **Global-only** dan REST/SSE API internal backend OpenMi v2.
+Spesifikasi teknis protokol Xiaomi Community **Global-only** dan REST/SSE API internal backend OpenMi.
 
 ---
 
@@ -42,12 +42,12 @@ Spesifikasi teknis protokol Xiaomi Community **Global-only** dan REST/SSE API in
 
 ---
 
-## 2. OpenMi v2 Internal API (ElysiaJS)
+## 2. OpenMi Internal API (ElysiaJS)
 
 Semua endpoint `/api/*` kecuali `GET /api/health` dan `POST /api/auth/login` wajib menyertakan header `Authorization: Bearer <JWT>`.
 
 ### Health & Auth
-- `GET /api/health` — Status layanan publik (`{ status: "ok", version: 2 }`).
+- `GET /api/health` — Status layanan publik (`{ status: "ok", uptimeSec }`).
 - `POST /api/auth/login` — Body `{ password }`, mengembalikan `{ token }`.
 - `GET /api/auth/verify` — Verifikasi token JWT aktif.
 

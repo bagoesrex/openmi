@@ -1,6 +1,6 @@
-# Analisis Referensi `miunlocktool` untuk OpenMi v2
+# Analisis Referensi `miunlocktool` untuk OpenMi
 
-Dokumen ini merangkum pola protokol dari referensi **`docs/miunlocktool/`** (*Xiaomi Unlock Tool* oleh AsInsideOut) yang diadopsi ke **OpenMi v2**, serta batasannya.
+Dokumen ini merangkum pola protokol dari referensi **`docs/miunlocktool/`** (*Xiaomi Unlock Tool* oleh AsInsideOut) yang diadopsi ke **OpenMi**, serta batasannya.
 
 ---
 
@@ -13,12 +13,12 @@ Dokumen ini merangkum pola protokol dari referensi **`docs/miunlocktool/`** (*Xi
 
 ---
 
-## 2. Perbedaan Kunci OpenMi v2 vs `miunlocktool`
+## 2. Perbedaan Kunci OpenMi vs `miunlocktool`
 
-| Aspek | `miunlocktool` | OpenMi v2 |
+| Aspek | `miunlocktool` | OpenMi |
 |---|---|---|
 | **Target Lingkungan** | Desktop PC / Android pengguna (RTT tinggi ~150–400ms) | **VPS daemon 24/7 + Dashboard Vercel** |
 | **Offset Timing** | Preset statis `58.7..59.8` | **`adaptive`** terpusat di `60.000 - oneWayMs` + opsi `legacy_asia` & `custom` |
 | **Hot Path & I/O** | Logging langsung ke UI/logcat | **Zero-I/O Hot Path**; flush transaksi SQLite + SSE setelah wave selesai |
 | **Multi-Akun & Observabilitas** | Fokus 1 akun per sesi | **Multi-akun paralel**, `execution_runs` per-shot telemetry, dan ekspor **Debug Report** Markdown |
-| **Scope Non-API** | Mencakup HyperOS 1 ADB bypass & USB-OTG Fastboot (`ahaUnlock`) | **Di luar scope v2** (fokus 100% pada otomasi klaim kuota global API) |
+| **Scope Non-API** | Mencakup HyperOS 1 ADB bypass & USB-OTG Fastboot (`ahaUnlock`) | **Di luar scope** (fokus 100% pada otomasi klaim kuota global API) |

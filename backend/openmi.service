@@ -1,5 +1,5 @@
 [Unit]
-Description=OpenMi v2 Bootloader Unlock Automation Daemon
+Description=OpenMi Bootloader Unlock Automation Daemon
 After=network.target network-online.target
 Wants=network-online.target
 

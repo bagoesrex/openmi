@@ -1,4 +1,4 @@
-# OpenMi v2
+# OpenMi
 
 Multi-account Xiaomi Global bootloader unlock quota automation daemon and operational dashboard, targeting `00:00:00.000 GMT+8` (`23:00:00.000 WIB` / `16:00:00.000 UTC`).
 
@@ -7,7 +7,7 @@ Multi-account Xiaomi Global bootloader unlock quota automation daemon and operat
 - `backend/` — Bun + ElysiaJS + `bun:sqlite` (WAL) scheduler daemon, SNTP/RTT calibrator, QR SSO & manual token auth, SSE log stream, and redacted run diagnostics.
 - `frontend/` — React 19 + Vite + Tailwind CSS v4 dashboard (deployed to Vercel via `vercel.json`).
 - `docs/` — Protocol, auth, automation notes, and upstream reference (`docs/miunlocktool/`).
-- `legacy/` — Read-only v1 archive.
+- `legacy/` — Read-only archive.
 
 ## Features
 

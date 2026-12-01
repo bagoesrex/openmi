@@ -30,7 +30,7 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
         <div className="flex items-center gap-3">
           <img src="/favicon.svg" alt="OpenMi" className="w-10 h-10 rounded-xl" />
           <div>
-            <h1 className="text-lg font-semibold text-slate-900">OpenMi v2</h1>
+            <h1 className="text-lg font-semibold text-slate-900">OpenMi</h1>
             <p className="text-xs text-slate-500">Global Bootloader Quota Console</p>
           </div>
         </div>

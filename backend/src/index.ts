@@ -20,10 +20,10 @@ const { app, scheduler } = createApp({
 });
 
 app.listen(port);
-console.log(`[OpenMi v2] Daemon listening on http://0.0.0.0:${port} (db=${dbPath}, env=${nodeEnv})`);
+console.log(`[OpenMi] Daemon listening on http://0.0.0.0:${port} (db=${dbPath}, env=${nodeEnv})`);
 
 const shutdown = () => {
-  console.log("[OpenMi v2] Shutting down...");
+  console.log("[OpenMi] Shutting down...");
   scheduler.stop();
   db.close();
   process.exit(0);

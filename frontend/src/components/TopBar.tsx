@@ -55,7 +55,7 @@ export function TopBar({
           <img src="/favicon.svg" alt="OpenMi" className="w-8 h-8 rounded-lg" />
           <div>
             <div className="flex items-center gap-2">
-              <h1 className="text-base font-semibold text-slate-900">OpenMi v2</h1>
+              <h1 className="text-base font-semibold text-slate-900">OpenMi</h1>
               <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-orange-50 text-orange-700 border border-orange-200">
                 Global sgp-api
               </span>

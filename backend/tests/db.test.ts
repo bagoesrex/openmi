@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { initDatabase } from "../src/db/schema";
 import { createAccountRepo, createRunRepo, createLogRepo } from "../src/db/repository";
 
-describe("OpenMi v2 SQLite Repositories", () => {
+describe("OpenMi SQLite Repositories", () => {
   it("initializes schema and supports accounts, runs with shotsJson, and batch logs", () => {
     const db = initDatabase(":memory:");
     const accounts = createAccountRepo(db);

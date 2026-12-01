@@ -69,7 +69,7 @@ export function formatRunReportMarkdown(
   extraSecrets: string[] = []
 ): string {
   const lines: string[] = [
-    `# OpenMi v2 Run Diagnostic Report`,
+    `# OpenMi Run Diagnostic Report`,
     ``,
     `- **Run ID:** \`${run.id}\``,
     `- **Account:** ${accountLabel ? `${accountLabel} (\`${run.accountId ?? "system"}\`)` : `\`${run.accountId ?? "system"}\``}`,

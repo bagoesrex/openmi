@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, api } from "../lib/api";
 
-const STORAGE_KEY = "openmi_v2_jwt";
+const STORAGE_KEY = "openmi_jwt";
 
 export function useAuth() {
   const [token, setToken] = useState<string | null>(() => localStorage.getItem(STORAGE_KEY));

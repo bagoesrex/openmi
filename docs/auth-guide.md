@@ -1,16 +1,16 @@
-# OpenMi v2 — Panduan Autentikasi Akun Xiaomi (Global)
+# OpenMi — Panduan Autentikasi Akun Xiaomi (Global)
 
-OpenMi v2 mendukung dua alur otentikasi resmi untuk endpoint Global (`sgp-api.buy.mi.com/bbs/api/global`): **QR SSO (utama)** dan **Manual Token**. Tidak diperlukan skrip capture browser lokal.
+OpenMi mendukung dua alur otentikasi resmi untuk endpoint Global (`sgp-api.buy.mi.com/bbs/api/global`): **QR SSO (utama)** dan **Manual Token**. Tidak diperlukan skrip capture browser lokal.
 
 ---
 
 ## 1. Metode Utama: Headless QR SSO di Dashboard
 
 1. Klik **+ Add Account** (atau **Edit / Refresh QR** pada kartu akun) di dashboard.
-2. Pada tab **QR Login**, OpenMi v2 memanggil:
+2. Pada tab **QR Login**, OpenMi memanggil:
    `GET https://account.xiaomi.com/longPolling/loginUrl?sid=18n_bbs_global&_json=false&callback=https%3A%2F%2Fsgp-api.buy.mi.com%2Fbbs%2Fapi%2Fglobal%2Fuser%2Flogin-back`
 3. Pindai QR code menggunakan **Setelan -> Akun Xiaomi -> Pemindai QR** atau kamera/scanner bawaan di HP Xiaomi Anda, lalu ketuk **Setujui / Authorize**.
-4. Backend OpenMi v2 mengelola `SimpleCookieJar` terisolasi per sesi, memantau long-polling (`70016` -> `87001` -> `0`), menghitung `clientSign = encodeURIComponent(sha1("nonce=...&ssecurity").base64)`, mengikuti redirect hanya ke domain HTTPS `xiaomi.com` / `mi.com`, dan mengekstrak `new_bbs_serviceToken` + `cUserId`.
+4. Backend OpenMi mengelola `SimpleCookieJar` terisolasi per sesi, memantau long-polling (`70016` -> `87001` -> `0`), menghitung `clientSign = encodeURIComponent(sha1("nonce=...&ssecurity").base64)`, mengikuti redirect hanya ke domain HTTPS `xiaomi.com` / `mi.com`, dan mengekstrak `new_bbs_serviceToken` + `cUserId`.
 5. Setelah status `SUCCESS`, pilih *Timing Mode* (rekomendasi VPS: `adaptive`) lalu simpan atau refresh token akun.
 
 ---

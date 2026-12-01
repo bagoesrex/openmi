@@ -1,10 +1,10 @@
-# OpenMi v2 — Arsitektur & Rencana Automasi VPS
+# OpenMi — Arsitektur & Rencana Automasi VPS
 
-Dokumen ini menjelaskan desain mesin penjadwalan presisi dan diagnostik kondisi nyata OpenMi v2 untuk eksekusi kuota bootloader unlock Global pada pukul **00:00:00.000 GMT+8** (**23:00:00.000 WIB** / **16:00:00.000 UTC**).
+Dokumen ini menjelaskan desain mesin penjadwalan presisi dan diagnostik kondisi nyata OpenMi untuk eksekusi kuota bootloader unlock Global pada pukul **00:00:00.000 GMT+8** (**23:00:00.000 WIB** / **16:00:00.000 UTC**).
 
 ---
 
-## 1. Perbaikan Kunci dari v1 (`legacy/`)
+## 1. Perbaikan Kunci dari `legacy/`
 
 1. **Loop anti-drift**: Tidur dalam potongan `<= 30 detik` berbasis jam terkalibrasi (bukan `setTimeout` 24 jam).
 2. **Kalibrasi SNTP + HTTP multi-sampel**: SNTP UDP (`time.google.com`, `time.cloudflare.com`, `pool.ntp.org`) mengambil median offset dari balasan RTT terendah, dengan fallback 5-sampel `cloudflare.com/cdn-cgi/trace`.

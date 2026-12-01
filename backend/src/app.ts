@@ -87,7 +87,6 @@ export function createApp(options: AppOptions) {
     )
     .get("/api/health", () => ({
       status: "ok",
-      version: 2,
       uptimeSec: Math.floor(process.uptime()),
     }))
     .use(
